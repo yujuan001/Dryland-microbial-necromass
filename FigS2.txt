@@ -1,0 +1,434 @@
+
+# ============================================================
+# Extended Data Fig.2 | Four amino sugars
+# 2×2 combination | Plot-level means
+# Times New Roman | 600 dpi TIFF
+# ============================================================
+# 1. 加载R包
+library(ggplot2)
+library(dplyr)
+library(grid)
+library(cowplot)
+windowsFonts(Times=windowsFont("Times New Roman"))
+
+# 2. 读取剪切板数据
+data <- read.delim(
+  "clipboard",
+  header=TRUE,
+  sep="\t",
+  stringsAsFactors=FALSE,
+  check.names=FALSE,
+  na.strings=c("NA","","NaN","NULL")
+)
+names(data) <- gsub("\u00A0","",names(data))
+names(data) <- trimws(names(data))
+names(data) <- make.names(names(data),unique=TRUE)
+
+# 3. 检查数据列
+vars <- c("AI","GlcN","ManN","GalN","MurA")
+required_cols <- c("Plot",vars)
+missing_cols <- setdiff(required_cols,names(data))
+if(length(missing_cols)>0){
+  stop("缺少数据列：",paste(missing_cols,collapse=", "))
+}
+
+# 4. 数据整理
+data <- data %>%
+  mutate(
+    Plot=trimws(as.character(Plot)),
+    across(
+      all_of(vars),
+      ~suppressWarnings(as.numeric(as.character(.x)))
+    ),
+    across(
+      all_of(vars),
+      ~replace(.x,!is.finite(.x),NA_real_)
+    )
+  ) %>%
+  filter(!is.na(Plot),Plot!="")
+
+cat("原始数据行数：",nrow(data),"\n")
+cat("原始Plot数量：",n_distinct(data$Plot),"\n")
+
+# 5. 按Plot计算均值
+safe_mean <- function(x){
+  if(all(is.na(x))) return(NA_real_)
+  mean(x,na.rm=TRUE)
+}
+
+data_mean <- data %>%
+  group_by(Plot) %>%
+  summarise(
+    across(all_of(vars),safe_mean),
+    .groups="drop"
+  )
+
+cat("\n========== Plot均值汇总 ==========\n")
+cat("独立Plot数量：",nrow(data_mean),"\n")
+cat("有效AI数量：",sum(is.finite(data_mean$AI)),"\n")
+cat("有效GlcN数量：",sum(is.finite(data_mean$GlcN)),"\n")
+cat("有效ManN数量：",sum(is.finite(data_mean$ManN)),"\n")
+cat("有效GalN数量：",sum(is.finite(data_mean$GalN)),"\n")
+cat("有效MurA数量：",sum(is.finite(data_mean$MurA)),"\n")
+
+# 6. 仅对ManN进行异常值处理
+ManN_threshold <- 1000
+
+excluded_ManN <- data_mean %>%
+  filter(is.finite(ManN),ManN>ManN_threshold) %>%
+  dplyr::select(Plot,AI,ManN)
+
+cat("\n========== ManN异常值检查 ==========\n")
+cat("ManN异常值数量：",nrow(excluded_ManN),"\n")
+if(nrow(excluded_ManN)>0){
+  print(excluded_ManN)
+}
+
+data_ManN <- data_mean %>%
+  filter(is.finite(ManN),ManN<=ManN_threshold)
+
+# 7. ManN异常值处理前后模型比较
+ManN_before <- data_mean %>%
+  filter(is.finite(AI),is.finite(ManN))
+ManN_after <- data_ManN %>%
+  filter(is.finite(AI),is.finite(ManN))
+
+if(nrow(ManN_before)>=3 &&
+   nrow(ManN_after)>=3 &&
+   n_distinct(ManN_before$AI)>=2 &&
+   n_distinct(ManN_after$AI)>=2){
+
+  model_before <- lm(ManN~AI,data=ManN_before)
+  model_after <- lm(ManN~AI,data=ManN_after)
+
+  comparison <- data.frame(
+    Model=c("Before exclusion","After exclusion"),
+    N=c(nrow(ManN_before),nrow(ManN_after)),
+    R2=c(
+      summary(model_before)$r.squared,
+      summary(model_after)$r.squared
+    ),
+    P=c(
+      coef(summary(model_before))[2,4],
+      coef(summary(model_after))[2,4]
+    ),
+    Slope=c(
+      coef(model_before)[2],
+      coef(model_after)[2]
+    )
+  )
+
+  cat("\nManN异常值处理前后比较：\n")
+  print(comparison)
+}
+
+# 8. 统一颜色及字体参数
+blue <- "#3B82C4"
+
+# 完全采用上传Fig2.txt的字体大小
+axis_number_size <- 18
+axis_title_size <- 20.67
+stat_text_size <- 4.73
+
+# 9. 统一绘图主题
+theme_pub <- theme_bw(
+  base_size=16,
+  base_family="Times New Roman"
+)+
+  theme(
+    text=element_text(
+      family="Times New Roman",
+      color="black"
+    ),
+    panel.grid=element_blank(),
+    panel.border=element_rect(
+      color="black",
+      fill=NA,
+      linewidth=0.9
+    ),
+    axis.line=element_blank(),
+    axis.ticks=element_line(
+      color="black",
+      linewidth=0.7
+    ),
+    axis.ticks.length=unit(0.16,"cm"),
+    axis.text=element_text(
+      size=axis_number_size,
+      color="black",
+      family="Times New Roman"
+    ),
+    axis.title=element_text(
+      size=axis_title_size,
+      color="black",
+      family="Times New Roman"
+    ),
+    axis.title.x=element_text(
+      family="Times New Roman",
+      margin=margin(t=9)
+    ),
+    axis.title.y=element_text(
+      family="Times New Roman",
+      margin=margin(r=9)
+    ),
+    plot.margin=margin(12,12,12,12),
+    aspect.ratio=1,
+    legend.position="none"
+  )
+
+# 10. P值格式
+format_p <- function(p){
+  if(is.na(p)) return("P = NA")
+  if(p<0.001) return("P < 0.001")
+  paste0("P = ",sprintf("%.3f",p))
+}
+
+# 11. 统一线性回归绘图函数
+make_reg_plot <- function(dat,yvar,ylab){
+
+  d <- dat %>%
+    dplyr::select(Plot,AI,all_of(yvar)) %>%
+    filter(
+      is.finite(AI),
+      is.finite(.data[[yvar]])
+    )
+
+  if(nrow(d)<3 || n_distinct(d$AI)<2){
+    stop(paste(yvar,"有效样本数不足或AI变化不足"))
+  }
+
+  if(n_distinct(d[[yvar]])<2){
+    stop(paste(yvar,"因变量没有变化"))
+  }
+
+  # 线性回归
+  model <- lm(
+    as.formula(paste(yvar,"~ AI")),
+    data=d
+  )
+
+  sm <- summary(model)
+  r2 <- sm$r.squared
+  p <- coef(sm)[2,4]
+
+  # P≤0.05实线，P>0.05虚线
+  line_type <- ifelse(p<=0.05,"solid","dashed")
+
+  # X轴范围
+  x_min <- min(d$AI)
+  x_max <- max(d$AI)
+  x_range <- x_max-x_min
+
+  newdata <- data.frame(
+    AI=seq(x_min,x_max,length.out=300)
+  )
+
+  pred <- predict(
+    model,
+    newdata=newdata,
+    interval="confidence",
+    level=0.95
+  )
+
+  pred_df <- data.frame(
+    AI=newdata$AI,
+    fit=pred[,"fit"],
+    lower=pred[,"lwr"],
+    upper=pred[,"upr"]
+  )
+
+  # 统计标签
+  label_text <- paste0(
+    "R² = ",sprintf("%.3f",r2),
+    "\n",
+    format_p(p)
+  )
+
+  # Y轴范围
+  y_min0 <- min(
+    c(d[[yvar]],pred_df$lower),
+    na.rm=TRUE
+  )
+
+  y_max0 <- max(
+    c(d[[yvar]],pred_df$upper),
+    na.rm=TRUE
+  )
+
+  y_span <- y_max0-y_min0
+  if(!is.finite(y_span)||y_span==0){
+    y_span <- 1
+  }
+
+  y_lower <- y_min0-0.08*y_span
+  y_upper <- y_max0+0.35*y_span
+  y_range <- y_upper-y_lower
+
+  # 绘图
+  P <- ggplot(
+    d,
+    aes(x=AI,y=.data[[yvar]])
+  )+
+    geom_ribbon(
+      data=pred_df,
+      aes(
+        x=AI,
+        ymin=lower,
+        ymax=upper
+      ),
+      inherit.aes=FALSE,
+      fill="grey70",
+      alpha=0.20
+    )+
+    geom_point(
+      color=blue,
+      size=3.5,
+      alpha=0.40
+    )+
+    geom_line(
+      data=pred_df,
+      aes(x=AI,y=fit),
+      inherit.aes=FALSE,
+      color=blue,
+      linewidth=1.3,
+      linetype=line_type
+    )+
+    annotate(
+      "text",
+      x=x_min+0.035*x_range,
+      y=y_upper-0.035*y_range,
+      label=label_text,
+      hjust=0,
+      vjust=1,
+      size=stat_text_size,
+      lineheight=1.1,
+      color="black",
+      family="Times New Roman"
+    )+
+    scale_x_continuous(
+      breaks=pretty(c(x_min,x_max),n=4),
+      expand=expansion(mult=c(0.035,0.035))
+    )+
+    scale_y_continuous(
+      breaks=pretty(c(y_lower,y_upper),n=4),
+      expand=c(0,0)
+    )+
+    coord_cartesian(
+      ylim=c(y_lower,y_upper)
+    )+
+    labs(
+      x="Aridity Index (AI)",
+      y=ylab
+    )+
+    theme_pub
+
+  # 输出回归结果
+  cat(
+    "\n============================",
+    "\n指标：",yvar,
+    "\nN =",nrow(d),
+    "\nR² =",round(r2,4),
+    "\nP =",signif(p,5),
+    "\n斜率 =",round(coef(model)[2],5),
+    "\n拟合线：",line_type,
+    "\n============================\n"
+  )
+
+  return(P)
+}
+
+# 12. 生成四张图
+# 所有数据均使用Plot均值
+# 顺序：GlcN / ManN / GalN / MurA
+
+P1 <- make_reg_plot(
+  data_mean,
+  "GlcN",
+  expression("GlcN ("*mu*"g "*g^{-1}*")")
+)
+
+P2 <- make_reg_plot(
+  data_ManN,
+  "ManN",
+  expression("ManN ("*mu*"g "*g^{-1}*")")
+)
+
+P3 <- make_reg_plot(
+  data_mean,
+  "GalN",
+  expression("GalN ("*mu*"g "*g^{-1}*")")
+)
+
+P4 <- make_reg_plot(
+  data_mean,
+  "MurA",
+  expression("MurA ("*mu*"g "*g^{-1}*")")
+)
+
+# 13. 四宫格组合
+# 不添加abcd标签
+P_final <- cowplot::plot_grid(
+  P1,P2,P3,P4,
+  ncol=2,
+  nrow=2,
+  align="hv",
+  axis="tblr",
+  greedy=FALSE
+)
+
+print(P_final)
+
+# 14. 获取桌面路径
+output_dir <- trimws(system(
+  'powershell -NoProfile -Command "[Environment]::GetFolderPath(\'Desktop\')"',
+  intern=TRUE
+))
+
+if(length(output_dir)!=1 || !dir.exists(output_dir)){
+  stop("无法识别桌面路径")
+}
+
+# 15. 只保存一张四宫格图片
+output_file <- file.path(
+  output_dir,
+  "ED_Fig2_Combined.tiff"
+)
+
+ggsave(
+  filename=output_file,
+  plot=P_final,
+  width=10,
+  height=10,
+  units="in",
+  dpi=600,
+  device="tiff",
+  compression="lzw",
+  bg="white",
+  limitsize=FALSE
+)
+
+# 16. 检查输出
+if(!file.exists(output_file)){
+  stop("图片保存失败")
+}
+
+cat("\n====================================\n")
+cat("Extended Data Fig.2 绘制完成\n")
+cat("数据处理：Plot均值\n")
+cat("指标：GlcN / ManN / GalN / MurA\n")
+cat("横坐标：Aridity Index (AI)\n")
+cat("字体：Times New Roman\n")
+cat("基础字号：16\n")
+cat("坐标刻度：18\n")
+cat("坐标标题：20.67\n")
+cat("统计文字：4.73\n")
+cat("布局：2×2四宫格\n")
+cat("不添加abcd标签\n")
+cat("ManN异常值阈值：1000\n")
+cat("整体尺寸：10 × 10 inches\n")
+cat("分辨率：600 dpi\n")
+cat("格式：TIFF LZW\n")
+cat("输出图片：1张\n")
+cat("保存路径：",output_file,"\n")
+cat("====================================\n")
+
+shell.exec(output_dir)

@@ -1,0 +1,1256 @@
+raw_data <- read.delim("clipboard", header=TRUE, sep="\t", check.names=FALSE, stringsAsFactors=FALSE)
+dim(raw_data)
+names(raw_data)
+# 1. 加载R包
+options(stringsAsFactors=FALSE)
+set.seed(20261213)
+pkgs <- c("ggplot2","cowplot","grid","showtext","sysfonts","scales")
+miss <- pkgs[!vapply(pkgs,requireNamespace,logical(1),quietly=TRUE)]
+if(length(miss)>0) install.packages(miss,repos="https://cloud.r-project.org")
+library(ggplot2)
+library(cowplot)
+library(grid)
+library(showtext)
+library(sysfonts)
+library(scales)
+# 2. 字体与图片尺寸
+font_regular <- "C:/Windows/Fonts/times.ttf"
+font_bold <- "C:/Windows/Fonts/timesbd.ttf"
+font_italic <- "C:/Windows/Fonts/timesi.ttf"
+font_bolditalic <- "C:/Windows/Fonts/timesbi.ttf"
+font_files <- c(font_regular,font_bold,font_italic,font_bolditalic)
+if(!all(file.exists(font_files))) stop("没有找到完整的Times New Roman字体文件。")
+sysfonts::font_add(family="Times New Roman",regular=font_regular,bold=font_bold,italic=font_italic,bolditalic=font_bolditalic)
+FONT <- "Times New Roman"
+DPI <- 600
+W <- 13
+H <- 8.5
+showtext_auto(enable=TRUE)
+showtext_opts(dpi=DPI)
+# 3. 检查剪切板数据
+names(raw_data) <- trimws(gsub("\u00A0","",names(raw_data)))
+idx <- c("Y_index","A_index","S_index")
+tpm <- c("Y_TPM_sum","A_TPM_sum","S_TPM_sum")
+nec <- c("MNC","FNC","BNC")
+soil <- c("SWC","pH","NO3_N","NH4_N")
+required_cols <- c("Plot","Longitude","Latitude","AI","PDC_22.5%",idx,tpm,nec,soil)
+missing_cols <- setdiff(required_cols,names(raw_data))
+if(length(missing_cols)>0) stop("缺少变量：",paste(missing_cols,collapse=", "))
+cat("原始数据维度：",nrow(raw_data),"行 ×",ncol(raw_data),"列\n")
+# 4. 数据整理
+num <- function(x) suppressWarnings(as.numeric(trimws(as.character(x))))
+dat <- data.frame(
+  Plot=trimws(as.character(raw_data[["Plot"]])),
+  lon=num(raw_data[["Longitude"]]),
+  lat=num(raw_data[["Latitude"]]),
+  AI=num(raw_data[["AI"]]),
+  PDC=num(raw_data[["PDC_22.5%"]]),
+  Y_index=num(raw_data[["Y_index"]]),
+  A_index=num(raw_data[["A_index"]]),
+  S_index=num(raw_data[["S_index"]]),
+  Y_TPM_sum=num(raw_data[["Y_TPM_sum"]]),
+  A_TPM_sum=num(raw_data[["A_TPM_sum"]]),
+  S_TPM_sum=num(raw_data[["S_TPM_sum"]]),
+  MNC=num(raw_data[["MNC"]]),
+  FNC=num(raw_data[["FNC"]]),
+  BNC=num(raw_data[["BNC"]]),
+  SWC=num(raw_data[["SWC"]]),
+  pH=num(raw_data[["pH"]]),
+  NO3_N=num(raw_data[["NO3_N"]]),
+  NH4_N=num(raw_data[["NH4_N"]])
+)
+dat <- dat[!is.na(dat$Plot)&nzchar(dat$Plot)&toupper(dat$Plot)!="NA",,drop=FALSE]
+if(nrow(dat)==0) stop("不存在有效Plot。")
+# 5. 按Plot取均值
+mean_na <- function(x){
+  x <- x[is.finite(x)]
+  if(length(x)==0) return(NA_real_)
+  mean(x)
+}
+numvars <- setdiff(names(dat),"Plot")
+d <- aggregate(dat[,numvars,drop=FALSE],by=list(Plot=dat$Plot),FUN=mean_na)
+d$N_observations <- as.integer(table(dat$Plot)[d$Plot])
+cat("Plot汇总后样地数量：",nrow(d),"\n")
+# 6. 残体碳单位转换
+d[nec] <- lapply(d[nec],function(x) x/1000)
+d$DIN <- d$NO3_N+d$NH4_N
+# 7. 计算生活史策略对数比值
+finite <- function(dat,cols){
+  apply(dat[,cols,drop=FALSE],1,function(x) all(is.finite(x)))
+}
+valid_tpm <- finite(d,tpm)&apply(d[,tpm,drop=FALSE],1,function(x) all(is.finite(x)&x>0))
+d$BAY <- NA_real_
+d$BS <- NA_real_
+d$BAY[valid_tpm] <- log(d$A_TPM_sum[valid_tpm])-log(d$Y_TPM_sum[valid_tpm])
+d$BS[valid_tpm] <- log(d$S_TPM_sum[valid_tpm])-0.5*(log(d$A_TPM_sum[valid_tpm])+log(d$Y_TPM_sum[valid_tpm]))
+cat("有效TPM样地数量：",sum(valid_tpm),"\n")
+# 8. 筛选完整分析样本
+required <- c("AI","lon","lat","PDC",nec,idx,"BAY","BS")
+positive <- c("PDC",nec)
+d$complete <- finite(d,required)&apply(d[,positive,drop=FALSE],1,function(x) all(is.finite(x)&x>0))
+base <- d[d$complete,,drop=FALSE]
+cat("完整分析样地数量：",nrow(base),"\n")
+cat("排除样地数量：",sum(!d$complete),"\n")
+if(any(!d$complete)) cat("排除Plot：",paste(d$Plot[!d$complete],collapse=", "),"\n")
+if(nrow(base)<20) stop("完整分析样地数量不足20。")
+# 9. 设置桌面输出路径
+desktop_candidates <- unique(c(
+  tryCatch(utils::readRegistry("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders",hive="HCU")[["Desktop"]],error=function(e) NULL),
+  file.path(Sys.getenv("USERPROFILE"),"Desktop"),
+  file.path(Sys.getenv("USERPROFILE"),"桌面"),
+  file.path(Sys.getenv("OneDrive"),"Desktop"),
+  file.path(Sys.getenv("OneDrive"),"桌面")
+))
+desktop_candidates <- desktop_candidates[!is.na(desktop_candidates)&nzchar(desktop_candidates)&dir.exists(desktop_candidates)]
+if(length(desktop_candidates)==0) stop("无法识别桌面路径。")
+OUT <- normalizePath(desktop_candidates[1],winslash="/")
+# 10. 极端值识别，仅用于敏感性分析
+flag <- function(x){
+  q <- quantile(x,c(0.25,0.75))
+  x<q[1]-3*diff(q)|x>q[2]+3*diff(q)
+}
+base$extreme <- Reduce(`|`,lapply(c(lapply(base[,positive,drop=FALSE],log10),base[,c("BAY","BS"),drop=FALSE]),flag))
+d$extreme <- base$extreme[match(d$Plot,base$Plot)]
+cat("极端值样地数量：",sum(base$extreme),"\n")
+cat("极端样地编号：",paste(base$Plot[base$extreme],collapse=", "),"\n")
+# 11. 数据转换与Z-score标准化
+z <- function(x){
+  sx <- sd(x)
+  if(!is.finite(sx)||sx==0) stop("变量存在零方差或无效值。")
+  as.numeric(scale(x))
+}
+prep <- function(dat,logcarbon=TRUE,extra=character()){
+  v <- unique(c(required,extra))
+  zz <- dat[,v,drop=FALSE]
+  if(logcarbon) zz[,positive] <- lapply(zz[,positive,drop=FALSE],log10)
+  as.data.frame(lapply(zz,z))
+}
+# 12. 多元线性回归函数
+fit <- function(dat,response,predictor,controls=character()){
+  model <- lm(reformulate(c(predictor,controls),response),data=dat)
+  if(anyNA(coef(model))) stop("模型存在秩亏：",response," ~ ",predictor)
+  co <- coef(summary(model))[predictor,]
+  ci <- confint(model,parm=predictor)
+  list(model=model,beta=unname(co[1]),lo=unname(ci[1]),hi=unname(ci[2]),
+       p=unname(co[4]),partial_R2=unname(co[3]^2/(co[3]^2+df.residual(model))),
+       R2=summary(model)$r.squared,n=nobs(model))
+}
+tabrow <- function(f) as.data.frame(f[setdiff(names(f),"model")])
+# 13. 主分析函数
+regress <- function(dat,scenario,logcarbon=TRUE,extra=character()){
+  zz <- prep(dat,logcarbon,extra)
+  coord <- c("lon","lat")
+  ctrl <- c("AI","PDC",coord,extra)
+  a <- do.call(rbind,lapply(c(idx,"BAY","BS"),function(v){
+    f <- fit(zz,v,"AI",coord)
+    cbind(scenario=scenario,response=v,predictor="AI",
+          controls=paste(coord,collapse="+"),tabrow(f))
+  }))
+  a$q <- p.adjust(a$p,method="BH")
+  b <- do.call(rbind,lapply(nec,function(v){
+    do.call(rbind,lapply(c("BAY","BS"),function(t){
+      other <- setdiff(c("BAY","BS"),t)
+      controls <- c(ctrl,other)
+      f <- fit(zz,v,t,controls)
+      cbind(scenario=scenario,response=v,predictor=t,
+            controls=paste(controls,collapse="+"),tabrow(f))
+    }))
+  }))
+  b$q <- p.adjust(b$p,method="BH")
+  nested <- do.call(rbind,lapply(nec,function(v){
+    m1 <- lm(reformulate(c("AI",coord,extra),v),data=zz)
+    m2 <- lm(reformulate(ctrl,v),data=zz)
+    m3 <- lm(reformulate(c(ctrl,"BAY","BS"),v),data=zz)
+    if(anyNA(coef(m3))) stop("嵌套模型存在秩亏：",v)
+    stopifnot(nobs(m1)==nobs(m2),nobs(m2)==nobs(m3))
+    aa <- anova(m2,m3)
+    rss2 <- deviance(m2)
+    rss3 <- deviance(m3)
+    data.frame(scenario=scenario,response=v,n=nobs(m3),
+               R2_M1=summary(m1)$r.squared,
+               R2_M2=summary(m2)$r.squared,
+               R2_M3=summary(m3)$r.squared,
+               delta_R2=summary(m3)$r.squared-summary(m2)$r.squared,
+               partial_R2=(rss2-rss3)/rss2,
+               F=aa$F[2],p=aa$`Pr(>F)`[2])
+  }))
+  nested$q <- p.adjust(nested$p,method="BH")
+  list(zz=zz,ai=a,balance=b,nested=nested)
+}
+# 14. 主分析与敏感性分析
+main <- regress(base,"primary_all_sites")
+runs <- list(main,regress(base,"raw_carbon",logcarbon=FALSE))
+if(any(base$extreme)&&sum(!base$extreme)>=20){
+  runs <- c(runs,list(regress(base[!base$extreme,,drop=FALSE],"outer_fence_excluded")))
+}
+soilcols <- c("SWC","pH","DIN")
+ds <- base[finite(base,soilcols),,drop=FALSE]
+if(nrow(ds)>=25){
+  runs <- c(runs,list(regress(ds,"soil_complete_base"),
+                      regress(ds,"additional_soil_controls",extra=soilcols)))
+}
+stats_ai <- do.call(rbind,lapply(runs,`[[`,"ai"))
+stats_balance <- do.call(rbind,lapply(runs,`[[`,"balance"))
+stats_nested <- do.call(rbind,lapply(runs,`[[`,"nested"))
+zz <- main$zz
+# 15. 原始Y/A/S指数与残体碳的关联
+orig <- do.call(rbind,lapply(nec,function(v){
+  do.call(rbind,lapply(idx,function(t){
+    do.call(rbind,lapply(c("unadjusted","adjusted"),function(s){
+      ctr <- if(s=="adjusted") c("AI","PDC","lon","lat") else character()
+      cbind(model=s,response=v,predictor=t,tabrow(fit(zz,v,t,ctr)))
+    }))
+  }))
+}))
+orig$q <- ave(orig$p,orig$model,FUN=function(x) p.adjust(x,"BH"))
+# 16. VIF共线性检验
+terms <- c("AI","PDC","lon","lat","BAY","BS")
+vif <- sapply(terms,function(v){
+  m <- lm(reformulate(setdiff(terms,v),v),data=zz)
+  1/(1-summary(m)$r.squared)
+})
+vif_table <- data.frame(variable=names(vif),VIF=unname(vif))
+# 17. 统计结果输出至控制台
+cat("\nAI与生活史策略的主分析结果：\n")
+print(main$ai,digits=4)
+cat("\n策略对数比值与残体碳的主分析结果：\n")
+print(main$balance,digits=4)
+cat("\n嵌套模型结果：\n")
+print(main$nested,digits=4)
+cat("\n原始Y/A/S指数与残体碳的关系：\n")
+print(orig,digits=4)
+cat("\nVIF共线性检验：\n")
+print(vif_table,digits=4)
+cat("\n敏感性分析：AI与策略\n")
+print(stats_ai,digits=4)
+cat("\n敏感性分析：策略与残体碳\n")
+print(stats_balance,digits=4)
+cat("\n敏感性分析：嵌套模型\n")
+print(stats_nested,digits=4)
+# 18. 原始配色
+pal_s <- c(Y="#3478B9",A="#E1A12D",S="#9363AA")
+pal_n <- c(MNC="#3478B9",FNC="#14917E",BNC="#D58B22")
+# 19. 绘图参数，字体大小保持不变
+axis_number_size <- 19
+axis_title_size <- 22
+stat_text_size <- 5.8
+border_width <- 0.9
+tick_width <- 0.8
+point_size <- 3.5
+regression_width <- 1.4
+Y_TITLE_GAP <- 2
+# 20. 统一半框绘图主题
+theme_pub <- theme_bw(base_size=18,base_family=FONT)+
+  theme(
+    text=element_text(family=FONT,color="black"),
+    plot.title=element_blank(),
+    plot.subtitle=element_blank(),
+    axis.title=element_text(family=FONT,size=axis_title_size,color="black"),
+    axis.text=element_text(family=FONT,size=axis_number_size,color="black"),
+    panel.grid=element_blank(),
+    panel.border=element_blank(),
+    axis.line=element_blank(),
+    axis.line.x.bottom=element_line(color="black",linewidth=border_width),
+    axis.line.y.left=element_line(color="black",linewidth=border_width),
+    axis.line.x.top=element_blank(),
+    axis.line.y.right=element_blank(),
+    axis.ticks=element_line(color="black",linewidth=tick_width),
+    axis.ticks.length=unit(0.16,"cm"),
+    axis.title.x=element_text(family=FONT,margin=margin(t=9)),
+    axis.title.y=element_text(family=FONT,margin=margin(r=9)),
+    plot.margin=margin(12,12,12,12),
+    panel.background=element_rect(fill="white",color=NA),
+    plot.background=element_rect(fill="white",color=NA),
+    legend.position="none",
+    aspect.ratio=1
+  )
+# f-i图纵坐标标题向坐标轴靠近
+theme_y_close <- theme(
+  axis.title.y=element_text(family=FONT,size=axis_title_size,color="black",margin=margin(r=Y_TITLE_GAP))
+)
+# 21. q值格式
+pstr <- function(x){
+  if(x<0.001) "< 0.001" else paste0("= ",sprintf("%.3f",x))
+}
+# 22. Fig3d：AI与Y/A/S生活史策略的标准化效应
+ss <- main$ai[match(idx,main$ai$response),,drop=FALSE]
+ss$strategy <- factor(c("Y","A","S"),levels=c("S","A","Y"))
+ss$sig <- ifelse(ss$q<0.05,"sig","ns")
+lim <- max(0.5,ceiling(max(abs(c(ss$lo,ss$hi)))*2)/2)
+P_d <- ggplot(ss,aes(x=beta,y=strategy,color=strategy))+
+  geom_vline(xintercept=0,linetype="dashed",color="grey60",linewidth=0.65)+
+  geom_errorbar(aes(xmin=lo,xmax=hi),orientation="y",width=0.15,linewidth=1.1)+
+  geom_point(aes(shape=sig),size=4.5,stroke=1.2)+
+  scale_shape_manual(values=c(sig=16,ns=1))+
+  scale_color_manual(values=pal_s)+
+  scale_x_continuous(limits=c(-lim,lim),breaks=scales::breaks_pretty(n=4),expand=expansion(mult=0.06))+
+  scale_y_discrete(expand=expansion(add=0.65))+
+  labs(x="Standardized AI effect (\u03B2)",y=NULL,title=NULL)+
+  theme_pub+
+  theme(axis.ticks.y=element_blank())
+# 23. Fig3e：AI与ln(A/Y)的关系
+pcfit <- fit(zz,"BAY","AI",c("lon","lat"))
+mc <- lm(BAY~AI+lon+lat,data=base)
+xa <- seq(min(base$AI),max(base$AI),length.out=300)
+nd <- data.frame(AI=xa,lon=mean(base$lon),lat=mean(base$lat))
+pr <- as.data.frame(predict(mc,newdata=nd,interval="confidence",level=0.95))
+adjust <- base$BAY-coef(mc)["lon"]*(base$lon-mean(base$lon))-coef(mc)["lat"]*(base$lat-mean(base$lat))
+pp <- data.frame(x=base$AI,y=adjust)
+cc <- data.frame(x=xa,y=pr$fit,lo=pr$lwr,hi=pr$upr)
+qc <- main$ai$q[main$ai$response=="BAY"]
+ann_e <- paste0("Partial R\u00B2 = ",sprintf("%.2f",pcfit$partial_R2),"\nq ",pstr(qc))
+x_range_e <- range(pp$x)
+y_range_e <- range(c(pp$y,cc$lo,cc$hi))
+x_span_e <- diff(x_range_e)
+y_span_e <- diff(y_range_e)
+if(x_span_e==0) x_span_e <- 1
+if(y_span_e==0) y_span_e <- 1
+y_lower_e <- y_range_e[1]-0.08*y_span_e
+y_upper_e <- y_range_e[2]+0.38*y_span_e
+ann_x_e <- x_range_e[1]+0.04*x_span_e
+ann_y_e <- y_upper_e-0.035*(y_upper_e-y_lower_e)
+P_e <- ggplot(pp,aes(x,y))+
+  geom_ribbon(data=cc,aes(x=x,ymin=lo,ymax=hi),inherit.aes=FALSE,fill=pal_s["A"],alpha=0.19)+
+  geom_point(color=pal_s["A"],alpha=0.65,size=point_size)+
+  geom_line(data=cc,aes(x=x,y=y),inherit.aes=FALSE,color="#B97A19",linewidth=regression_width,linetype=if(qc<0.05) "solid" else "dashed")+
+  annotate("text",x=ann_x_e,y=ann_y_e,label=ann_e,hjust=0,vjust=1,size=stat_text_size,family=FONT,color="black",lineheight=1.1)+
+  scale_x_continuous(breaks=pretty(x_range_e,n=4),expand=expansion(mult=c(0.04,0.04)))+
+  scale_y_continuous(breaks=pretty(c(y_lower_e,y_upper_e),n=4),expand=c(0,0))+
+  coord_cartesian(ylim=c(y_lower_e,y_upper_e))+
+  labs(x="Aridity index (AI)",y="Adjusted ln(A/Y)",title=NULL)+
+  theme_pub
+# 24. Fig3f：策略对数比值共同增加的解释度
+block <- main$nested
+block$response <- factor(block$response,levels=nec)
+block$percent <- 100*block$delta_R2
+block$label <- paste0(sprintf("%.1f%%",block$percent),"\n",ifelse(block$q<0.001,"q < 0.001",paste0("q = ",sprintf("%.3f",block$q))))
+bar_upper <- max(0.1,max(block$percent)*1.5)
+P_f <- ggplot(block,aes(x=response,y=percent,fill=response))+
+  geom_col(width=0.56,alpha=0.9)+
+  geom_text(aes(label=label),family=FONT,size=stat_text_size,vjust=-0.35,lineheight=1.05,color="black")+
+  scale_fill_manual(values=pal_n)+
+  scale_y_continuous(limits=c(0,bar_upper),breaks=scales::breaks_pretty(n=4),expand=expansion(mult=c(0,0)))+
+  labs(x=NULL,y="Incremental R\u00B2 (%)",title=NULL)+
+  theme_pub+
+  theme_y_close
+# 25. Fig3g-i偏回归数据
+ctrl_partial <- c("AI","PDC","lon","lat","BS")
+slopeband <- function(x,f){
+  xx <- seq(min(x),max(x),length.out=300)
+  data.frame(x=xx,y=f$beta*xx,lo=pmin(f$lo*xx,f$hi*xx),hi=pmax(f$lo*xx,f$hi*xx))
+}
+partial_data <- lapply(nec,function(v){
+  f <- fit(zz,v,"BAY",ctrl_partial)
+  x <- residuals(lm(reformulate(ctrl_partial,"BAY"),data=zz))
+  y <- residuals(lm(reformulate(ctrl_partial,v),data=zz))
+  pp <- data.frame(Plot=base$Plot,x=x,y=y)
+  band <- slopeband(x,f)
+  q <- main$balance$q[main$balance$response==v&main$balance$predictor=="BAY"]
+  list(response=v,fit=f,data=pp,band=band,q=q)
+})
+names(partial_data) <- nec
+# 26. 下排三个图统一坐标范围
+common_x <- range(unlist(lapply(partial_data,function(obj) obj$data$x)))
+common_y <- range(unlist(lapply(partial_data,function(obj) c(obj$data$y,obj$band$lo,obj$band$hi))))
+x_span <- diff(common_x)
+y_span <- diff(common_y)
+if(x_span==0) x_span <- 1
+if(y_span==0) y_span <- 1
+x_lower <- common_x[1]-0.08*x_span
+x_upper <- common_x[2]+0.08*x_span
+y_lower <- common_y[1]-0.08*y_span
+y_upper <- common_y[2]+0.38*y_span
+ann_x <- x_lower+0.035*(x_upper-x_lower)
+ann_y <- y_upper-0.035*(y_upper-y_lower)
+# 27. Fig3g-i统一偏回归绘图函数
+partial_plot <- function(obj){
+  v <- obj$response
+  f <- obj$fit
+  q <- obj$q
+  col <- unname(pal_n[v])
+  ann <- paste0("\u03B2 = ",sprintf("%.2f",f$beta),
+                "\nPartial R\u00B2 = ",sprintf("%.2f",f$partial_R2),
+                "\nq ",pstr(q))
+  ggplot(obj$data,aes(x,y))+
+    geom_hline(yintercept=0,color="grey85",linewidth=0.5)+
+    geom_vline(xintercept=0,color="grey85",linewidth=0.5)+
+    geom_ribbon(data=obj$band,aes(x=x,ymin=lo,ymax=hi),inherit.aes=FALSE,fill=col,alpha=0.18)+
+    geom_point(color=col,alpha=0.65,size=point_size)+
+    geom_line(data=obj$band,aes(x=x,y=y),inherit.aes=FALSE,color=col,linewidth=regression_width,linetype=if(q<0.05) "solid" else "dashed")+
+    annotate("text",x=ann_x,y=ann_y,label=ann,hjust=0,vjust=1,size=stat_text_size,family=FONT,lineheight=1.1,color="black")+
+    scale_x_continuous(breaks=pretty(c(x_lower,x_upper),n=4),expand=c(0,0))+
+    scale_y_continuous(breaks=pretty(c(y_lower,y_upper),n=4),expand=c(0,0))+
+    coord_cartesian(xlim=c(x_lower,x_upper),ylim=c(y_lower,y_upper))+
+    labs(x="Adjusted ln(A/Y) (SD)",y=paste0("Adjusted ",v," (SD)"),title=NULL)+
+    theme_pub+
+    theme_y_close
+}
+P_g <- partial_plot(partial_data[["MNC"]])
+P_h <- partial_plot(partial_data[["FNC"]])
+P_i <- partial_plot(partial_data[["BNC"]])
+# 28. 六面板合并
+# 使用greedy=TRUE优先调整外部边距，避免增大内部坐标标题间距
+all_plots <- list(P_d,P_e,P_f,P_g,P_h,P_i)
+aligned_plots <- align_plots(
+  plotlist=all_plots,
+  align="hv",
+  axis="tblr",
+  greedy=TRUE
+)
+P_combined <- plot_grid(
+  plotlist=aligned_plots,
+  ncol=3,
+  nrow=2,
+  align="none"
+)
+# 29. a-c：原始群落分析（仅统一字体；独立作用域避免覆盖d-i变量）
+extra_pkgs <- c("vegan","dplyr")
+extra_miss <- extra_pkgs[!vapply(extra_pkgs,requireNamespace,logical(1),quietly=TRUE)]
+if(length(extra_miss)>0) install.packages(extra_miss,repos="https://cloud.r-project.org")
+build_ab <- function(){
+  FONT_FAMILY <- FONT
+  set.seed(123)
+  path <- "C:/Users/pc/Desktop/毕业数据代码/干旱-宏基因组"
+  genus_file <- file.path(path, "Genus_CLR.csv")
+  ko_file <- file.path(path, "KO_CLR_.csv")
+  output_dir <- path
+  if (!file.exists(genus_file)) {
+    stop("找不到Genus_CLR.csv")
+  }
+  if (!file.exists(ko_file)) {
+    stop("找不到KO_CLR_.csv")
+  }
+  # 2. 读取数据
+  genus <- read.csv(
+    genus_file,
+    header = TRUE,
+    check.names = FALSE,
+    stringsAsFactors = FALSE
+  )
+  ko <- read.csv(
+    ko_file,
+    header = TRUE,
+    check.names = FALSE,
+    stringsAsFactors = FALSE
+  )
+  names(genus) <- trimws(
+    gsub("\u00A0", "", names(genus))
+  )
+  names(ko) <- trimws(
+    gsub("\u00A0", "", names(ko))
+  )
+  # 3. 清理Plot和空白行
+  clean_data <- function(df, name) {
+    if (!all(c("Plot", "AI") %in% names(df))) {
+      stop(paste(name, "缺少Plot或AI列"))
+    }
+    df$Plot <- trimws(as.character(df$Plot))
+    df <- df[
+      !is.na(df$Plot) &
+        df$Plot != "" &
+        toupper(df$Plot) != "NA",
+      ,
+      drop = FALSE
+    ]
+    if (anyDuplicated(df$Plot) > 0) {
+      stop(paste(name, "存在重复Plot"))
+    }
+    df$AI <- suppressWarnings(
+      as.numeric(as.character(df$AI))
+    )
+    if (any(!is.finite(df$AI))) {
+      stop(paste(name, "AI存在缺失或非数值"))
+    }
+    cat(name, "有效Plot数量：", nrow(df), "\n")
+    return(df)
+  }
+  genus <- clean_data(genus, "Genus")
+  ko <- clean_data(ko, "KO")
+  # 4. 匹配共同Plot
+  if (!setequal(genus$Plot, ko$Plot)) {
+    stop("Genus和KO的Plot不一致")
+  }
+  ko <- ko[
+    match(genus$Plot, ko$Plot),
+    ,
+    drop = FALSE
+  ]
+  stopifnot(
+    identical(genus$Plot, ko$Plot)
+  )
+  if (!isTRUE(all.equal(
+    genus$AI,
+    ko$AI,
+    tolerance = 1e-8
+  ))) {
+    stop("Genus和KO的AI数值不一致")
+  }
+  env <- data.frame(
+    Plot = genus$Plot,
+    AI = genus$AI
+  )
+  cat("共同Plot数量：", nrow(env), "\n")
+  # 5. 提取CLR特征
+  # 不将环境变量和旧PCoA坐标纳入分析
+  if (!"KOPCoA2" %in% names(genus)) {
+    stop("Genus表缺少KOPCoA2列")
+  }
+  genus_start <- match(
+    "KOPCoA2",
+    names(genus)
+  ) + 1
+  if (genus_start > ncol(genus)) {
+    stop("Genus CLR特征列不存在")
+  }
+  genus_cols <- names(genus)[
+    genus_start:ncol(genus)
+  ]
+  ko_cols <- grep(
+    "^K[0-9]{5}$",
+    names(ko),
+    value = TRUE
+  )
+  if (length(genus_cols) < 2) {
+    stop("Genus CLR特征数量不足")
+  }
+  if (length(ko_cols) < 2) {
+    stop("KO CLR特征数量不足")
+  }
+  cat("Genus CLR特征：", length(genus_cols), "\n")
+  cat("KO CLR特征：", length(ko_cols), "\n")
+  # 6. 构建CLR数值矩阵
+  make_clr_matrix <- function(
+    df,
+    feature_cols,
+    dataset_name
+  ) {
+    x <- df[
+      ,
+      feature_cols,
+      drop = FALSE
+    ]
+    x[] <- lapply(
+      x,
+      function(z) {
+        suppressWarnings(
+          as.numeric(as.character(z))
+        )
+      }
+    )
+    mat <- as.matrix(x)
+    rownames(mat) <- df$Plot
+    if (any(!is.finite(mat))) {
+      stop(
+        paste(
+          dataset_name,
+          "CLR矩阵包含NA、NaN或Inf"
+        )
+      )
+    }
+    feature_sd <- apply(
+      mat,
+      2,
+      sd
+    )
+    keep <- is.finite(feature_sd) &
+      feature_sd > 0
+    cat(
+      dataset_name,
+      "零方差特征：",
+      sum(!keep),
+      "\n"
+    )
+    mat <- mat[
+      ,
+      keep,
+      drop = FALSE
+    ]
+    if (ncol(mat) < 2) {
+      stop("有效CLR特征数量不足")
+    }
+    cat(
+      dataset_name,
+      "参与分析特征：",
+      ncol(mat),
+      "\n"
+    )
+    return(mat)
+  }
+  genus_mat <- make_clr_matrix(
+    genus,
+    genus_cols,
+    "Genus"
+  )
+  ko_mat <- make_clr_matrix(
+    ko,
+    ko_cols,
+    "KO"
+  )
+  # 7. 计算CLR欧氏距离（Aitchison距离）
+  dist_genus <- dist(
+    genus_mat,
+    method = "euclidean"
+  )
+  dist_ko <- dist(
+    ko_mat,
+    method = "euclidean"
+  )
+  # 8. PCoA
+  run_pcoa <- function(d) {
+    result <- cmdscale(
+      d,
+      eig = TRUE,
+      k = 2
+    )
+    eigenvalues <- result$eig
+    positive_eigenvalues <- eigenvalues[
+      eigenvalues > 0
+    ]
+    if (length(positive_eigenvalues) < 2) {
+      stop("PCoA正特征值不足")
+    }
+    scores <- data.frame(
+      Plot = rownames(result$points),
+      PCoA1 = result$points[, 1],
+      PCoA2 = result$points[, 2]
+    )
+    list(
+      scores = scores,
+      axis1 = eigenvalues[1] / sum(positive_eigenvalues) * 100,
+      axis2 = eigenvalues[2] / sum(positive_eigenvalues) * 100
+    )
+  }
+  taxa_pcoa <- run_pcoa(dist_genus)
+  function_pcoa <- run_pcoa(dist_ko)
+  # 9. PERMANOVA
+  set.seed(123)
+  taxa_permanova <- vegan::adonis2(
+    dist_genus ~ AI,
+    data = env,
+    permutations = 9999
+  )
+  set.seed(123)
+  function_permanova <- vegan::adonis2(
+    dist_ko ~ AI,
+    data = env,
+    permutations = 9999
+  )
+  taxa_R2 <- taxa_permanova$R2[1]
+  taxa_P <- taxa_permanova$`Pr(>F)`[1]
+  function_R2 <- function_permanova$R2[1]
+  function_P <- function_permanova$`Pr(>F)`[1]
+  # 10. 整理绘图数据
+  taxa_plot <- merge(
+    taxa_pcoa$scores,
+    env,
+    by = "Plot",
+    sort = FALSE
+  )
+  function_plot <- merge(
+    function_pcoa$scores,
+    env,
+    by = "Plot",
+    sort = FALSE
+  )
+  taxa_plot <- taxa_plot[
+    match(env$Plot, taxa_plot$Plot),
+    ,
+    drop = FALSE
+  ]
+  function_plot <- function_plot[
+    match(env$Plot, function_plot$Plot),
+    ,
+    drop = FALSE
+  ]
+  stopifnot(
+    identical(taxa_plot$Plot, env$Plot),
+    identical(function_plot$Plot, env$Plot)
+  )
+  # 11. 绘图参数
+  axis_number_size <- 19
+  axis_title_size <- 22
+  plot_title_size <- 22
+  stat_text_size <- 5.8
+  legend_text_size <- 16.5
+  point_size <- 3.5
+  border_width <- 0.9
+  tick_width <- 0.7
+  AI_LOW <- "#F2BE88"
+  AI_HIGH <- "#E53935"
+  AI_limits <- range(
+    env$AI,
+    na.rm = TRUE
+  )
+  # 12. 绘图主题
+  # 修改：去掉标题；只保留左边和下边边框
+  theme_pcoa <- theme_bw(
+    base_size = 18,
+    base_family = FONT_FAMILY
+  ) +
+    theme(
+      text = element_text(
+        family = FONT_FAMILY,
+        color = "black"
+      ),
+      panel.grid = element_blank(),
+      panel.border = element_blank(),
+      axis.line = element_line(
+        color = "black",
+        linewidth = border_width
+      ),
+      axis.ticks = element_line(
+        color = "black",
+        linewidth = tick_width
+      ),
+      axis.ticks.length = unit(
+        0.16,
+        "cm"
+      ),
+      axis.text = element_text(
+        size = axis_number_size,
+        family = FONT_FAMILY,
+        color = "black"
+      ),
+      axis.title = element_text(
+        size = axis_title_size,
+        family = FONT_FAMILY,
+        color = "black"
+      ),
+      axis.title.x = element_text(
+        family = FONT_FAMILY,
+        margin = margin(t = 9)
+      ),
+      axis.title.y = element_text(
+        family = FONT_FAMILY,
+        margin = margin(r = 9)
+      ),
+      plot.title = element_blank(),
+      aspect.ratio = 1,
+      legend.position = c(0.96, 0.06),
+      legend.justification = c(1, 0),
+      legend.title = element_text(
+        size = legend_text_size,
+        family = FONT_FAMILY,
+        color = "black"
+      ),
+      legend.text = element_text(
+        size = legend_text_size,
+        family = FONT_FAMILY,
+        color = "black"
+      ),
+      legend.background = element_rect(
+        fill = scales::alpha("white", 0.95),
+        color = NA
+      ),
+      legend.margin = margin(2, 2, 2, 2),
+      plot.margin = margin(12, 12, 12, 12)
+    )
+  # 13. P值格式
+  format_p <- function(p) {
+    if (p < 0.001) {
+      return("P < 0.001")
+    }
+    paste0(
+      "P = ",
+      sprintf("%.3f", p)
+    )
+  }
+  # 14. PCoA绘图函数
+  make_pcoa_plot <- function(
+    df,
+    title_text,
+    axis1,
+    axis2,
+    R2,
+    P,
+    show_AI_legend = TRUE
+  ) {
+    x_range <- range(df$PCoA1)
+    y_range <- range(df$PCoA2)
+    x_span <- diff(x_range)
+    y_span <- diff(y_range)
+    if (x_span == 0) x_span <- 1
+    if (y_span == 0) y_span <- 1
+    x_lower <- x_range[1] - 0.12 * x_span
+    x_upper <- x_range[2] + 0.12 * x_span
+    y_lower <- y_range[1] - 0.20 * y_span
+    y_upper <- y_range[2] + 0.40 * y_span
+    x_width <- x_upper - x_lower
+    y_width <- y_upper - y_lower
+    label_text <- paste0(
+      "PERMANOVA R² = ",
+      sprintf("%.3f", R2),
+      "\n",
+      format_p(P)
+    )
+    legend_guide <- if (show_AI_legend) {
+      guide_colorbar(
+        title.position = "top",
+        title.hjust = 0,
+        barheight = unit(1.5, "cm"),
+        barwidth = unit(0.25, "cm"),
+        frame.colour = "black",
+        frame.linewidth = 0.35,
+        ticks = TRUE
+      )
+    } else {
+      "none"
+    }
+    P_plot <- ggplot(
+      df,
+      aes(
+        x = PCoA1,
+        y = PCoA2
+      )
+    ) +
+      geom_hline(
+        yintercept = 0,
+        linetype = "dashed",
+        color = "grey80",
+        linewidth = 0.5
+      ) +
+      geom_vline(
+        xintercept = 0,
+        linetype = "dashed",
+        color = "grey80",
+        linewidth = 0.5
+      ) +
+      geom_point(
+        aes(fill = AI),
+        shape = 21,
+        size = point_size,
+        stroke = 0.45,
+        color = "black",
+        alpha = 0.95
+      ) +
+      annotate(
+        "text",
+        x = x_lower + 0.035 * x_width,
+        y = y_upper - 0.035 * y_width,
+        label = label_text,
+        family = FONT_FAMILY,
+        size = stat_text_size,
+        hjust = 0,
+        vjust = 1,
+        lineheight = 1.1,
+        color = "black"
+      ) +
+      scale_fill_gradient(
+        low = AI_LOW,
+        high = AI_HIGH,
+        limits = AI_limits,
+        oob = scales::squish,
+        name = "AI",
+        guide = legend_guide
+      ) +
+      scale_x_continuous(
+        breaks = pretty(
+          c(x_lower, x_upper),
+          n = 4
+        ),
+        expand = c(0, 0)
+      ) +
+      scale_y_continuous(
+        breaks = pretty(
+          c(y_lower, y_upper),
+          n = 4
+        ),
+        expand = c(0, 0)
+      ) +
+      coord_cartesian(
+        xlim = c(x_lower, x_upper),
+        ylim = c(y_lower, y_upper)
+      ) +
+      labs(
+        title = NULL,
+        x = paste0(
+          "PCoA1 (",
+          sprintf("%.1f", axis1),
+          "%)"
+        ),
+        y = paste0(
+          "PCoA2 (",
+          sprintf("%.1f", axis2),
+          "%)"
+        )
+      ) +
+      theme_pcoa
+    return(P_plot)
+  }
+  # 15. Fig3a Taxa composition
+  P_taxa <- make_pcoa_plot(
+    df = taxa_plot,
+    title_text = "Taxa composition",
+    axis1 = taxa_pcoa$axis1,
+    axis2 = taxa_pcoa$axis2,
+    R2 = taxa_R2,
+    P = taxa_P,
+    show_AI_legend = TRUE
+  )
+  # 16. Fig3b Functional composition
+  P_function <- make_pcoa_plot(
+    df = function_plot,
+    title_text = "Functional composition",
+    axis1 = function_pcoa$axis1,
+    axis2 = function_pcoa$axis2,
+    R2 = function_R2,
+    P = function_P,
+    show_AI_legend = FALSE
+  )
+  cat("\nPCoA / PERMANOVA：\n")
+  print(data.frame(Composition=c("Function","Taxa"),R2=c(function_R2,taxa_R2),P=c(function_P,taxa_P)))
+  list(functional=P_function,taxonomic=P_taxa)
+}
+build_c <- function(){
+  path <- "C:/Users/pc/Desktop/毕业数据代码/干旱-宏基因组"
+  genus_file <- file.path(path, "Genus_CLR.csv")
+  ko_file <- file.path(path, "KO_CLR_.csv")
+  # 3. 读取数据
+  taxa <- read.csv(
+    genus_file,
+    header = TRUE,
+    stringsAsFactors = FALSE,
+    check.names = FALSE
+  )
+  function_data <- read.csv(
+    ko_file,
+    header = TRUE,
+    stringsAsFactors = FALSE,
+    check.names = FALSE
+  )
+  names(taxa) <- trimws(gsub("\u00A0", "", names(taxa)))
+  names(function_data) <- trimws(gsub("\u00A0", "", names(function_data)))
+  # 4. Plot检查与顺序匹配
+  if (!("Plot" %in% names(taxa)) || !("Plot" %in% names(function_data))) {
+    stop("两个数据表都必须包含Plot列")
+  }
+  taxa$Plot <- trimws(as.character(taxa$Plot))
+  function_data$Plot <- trimws(as.character(function_data$Plot))
+  # 与a、b图一致：仅剔除无有效Plot编号的记录
+  taxa <- taxa[!is.na(taxa$Plot) & nzchar(taxa$Plot) & toupper(taxa$Plot) != "NA", , drop = FALSE]
+  function_data <- function_data[!is.na(function_data$Plot) & nzchar(function_data$Plot) & toupper(function_data$Plot) != "NA", , drop = FALSE]
+  cat("Genus 有效Plot数量：", nrow(taxa), "\n")
+  cat("KO 有效Plot数量：", nrow(function_data), "\n")
+  if (anyDuplicated(taxa$Plot)) {
+    stop("Genus存在重复Plot")
+  }
+  if (anyDuplicated(function_data$Plot)) {
+    stop("KO存在重复Plot")
+  }
+  if (!setequal(taxa$Plot, function_data$Plot)) {
+    stop("Genus和KO的Plot集合不一致")
+  }
+  function_data <- function_data[
+    match(taxa$Plot, function_data$Plot),
+    ,
+    drop = FALSE
+  ]
+  stopifnot(identical(taxa$Plot, function_data$Plot))
+  plot_id <- taxa$Plot
+  cat("共同Plot数量：", length(plot_id), "\n")
+  # 5. 提取CLR矩阵（第43列开始）
+  clr_start <- 43
+  if (ncol(taxa) < clr_start || ncol(function_data) < clr_start) {
+    stop("数据表列数不足，无法从第43列提取CLR")
+  }
+  taxa_mat <- taxa[, clr_start:ncol(taxa), drop = FALSE]
+  function_mat <- function_data[, clr_start:ncol(function_data), drop = FALSE]
+  taxa_mat[] <- lapply(
+    taxa_mat,
+    function(x) suppressWarnings(as.numeric(as.character(x)))
+  )
+  function_mat[] <- lapply(
+    function_mat,
+    function(x) suppressWarnings(as.numeric(as.character(x)))
+  )
+  taxa_mat <- as.matrix(taxa_mat)
+  function_mat <- as.matrix(function_mat)
+  rownames(taxa_mat) <- plot_id
+  rownames(function_mat) <- plot_id
+  if (any(!is.finite(taxa_mat))) {
+    stop("Genus CLR存在NA、NaN或Inf")
+  }
+  if (any(!is.finite(function_mat))) {
+    stop("KO CLR存在NA、NaN或Inf")
+  }
+  # 6. 删除零方差特征
+  taxa_sd <- apply(taxa_mat, 2, sd)
+  function_sd <- apply(function_mat, 2, sd)
+  taxa_keep <- is.finite(taxa_sd) & taxa_sd > 0
+  function_keep <- is.finite(function_sd) & function_sd > 0
+  taxa_mat <- taxa_mat[, taxa_keep, drop = FALSE]
+  function_mat <- function_mat[, function_keep, drop = FALSE]
+  cat("Genus有效特征：", ncol(taxa_mat), "\n")
+  cat("Function有效特征：", ncol(function_mat), "\n")
+  # 7. PCA排序
+  taxa_pca <- prcomp(
+    taxa_mat,
+    center = TRUE,
+    scale. = FALSE
+  )
+  function_pca <- prcomp(
+    function_mat,
+    center = TRUE,
+    scale. = FALSE
+  )
+  taxa_2d <- taxa_pca$x[, 1:2, drop = FALSE]
+  function_2d <- function_pca$x[, 1:2, drop = FALSE]
+  rownames(taxa_2d) <- plot_id
+  rownames(function_2d) <- plot_id
+  # 8. Procrustes分析
+  proc_fit <- vegan::procrustes(
+    X = taxa_2d,
+    Y = function_2d,
+    symmetric = TRUE
+  )
+  # 9. Protest置换检验
+  set.seed(123)
+  proc_test <- vegan::protest(
+    X = taxa_2d,
+    Y = function_2d,
+    permutations = 9999,
+    symmetric = TRUE
+  )
+  proc_r <- proc_test$t0
+  proc_p <- proc_test$signif
+  cat("Procrustes r：", round(proc_r, 4), "\n")
+  cat("Procrustes P：", proc_p, "\n")
+  # 10. 提取Procrustes坐标
+  taxa_scores <- as.data.frame(proc_fit$X)
+  function_scores <- as.data.frame(proc_fit$Yrot)
+  colnames(taxa_scores) <- c("Axis1", "Axis2")
+  colnames(function_scores) <- c("Axis1", "Axis2")
+  taxa_scores$Plot <- plot_id
+  function_scores$Plot <- plot_id
+  taxa_scores$Group <- "Taxa"
+  function_scores$Group <- "Function"
+  plot_df <- dplyr::bind_rows(taxa_scores, function_scores)
+  plot_df$Group <- factor(
+    plot_df$Group,
+    levels = c("Taxa", "Function")
+  )
+  # 11. 配对连线
+  seg_df <- data.frame(
+    Plot = plot_id,
+    x = taxa_scores$Axis1,
+    y = taxa_scores$Axis2,
+    xend = function_scores$Axis1,
+    yend = function_scores$Axis2
+  )
+  # 12. 统计标签
+  p_label <- if (proc_p < 0.001) {
+    "P < 0.001"
+  } else {
+    paste0("P = ", sprintf("%.3f", proc_p))
+  }
+  stat_label <- paste0(
+    "Procrustes r = ",
+    sprintf("%.3f", proc_r),
+    "\n",
+    p_label
+  )
+  # 13. 坐标范围
+  all_x <- c(seg_df$x, seg_df$xend)
+  all_y <- c(seg_df$y, seg_df$yend)
+  x_range <- range(all_x, na.rm = TRUE)
+  y_range <- range(all_y, na.rm = TRUE)
+  x_span <- diff(x_range)
+  y_span <- diff(y_range)
+  if (x_span == 0) x_span <- 1
+  if (y_span == 0) y_span <- 1
+  x_lower <- x_range[1] - 0.12 * x_span
+  x_upper <- x_range[2] + 0.12 * x_span
+  y_lower <- y_range[1] - 0.20 * y_span
+  y_upper <- y_range[2] + 0.40 * y_span
+  x_width <- x_upper - x_lower
+  y_width <- y_upper - y_lower
+  ann_x <- x_lower + 0.035 * x_width
+  ann_y <- y_upper - 0.035 * y_width
+  # 14. 与ab完全统一的字体大小
+  axis_number_size <- 19
+  axis_title_size  <- 22
+  plot_title_size  <- 22
+  stat_text_size   <- 5.8
+  legend_text_size <- 16.5
+  point_size <- 3.5
+  segment_width <- 0.65
+  border_width <- 0.9
+  tick_width <- 0.7
+  taxa_color <- "#E4955F"
+  function_color <- "#4F8BC9"
+  # 15. 主题：修改为无标题，仅保留左边和下边边框
+  theme_proc <- theme_bw(
+    base_size = 18,
+    base_family = "Times New Roman"
+  ) +
+    theme(
+      text = element_text(
+        family = "Times New Roman",
+        color = "black"
+      ),
+      panel.grid = element_blank(),
+      panel.border = element_blank(),
+      axis.line = element_line(
+        color = "black",
+        linewidth = border_width
+      ),
+      axis.ticks = element_line(
+        color = "black",
+        linewidth = tick_width
+      ),
+      axis.ticks.length = unit(0.16, "cm"),
+      axis.text = element_text(
+        size = axis_number_size,
+        color = "black",
+        family = "Times New Roman"
+      ),
+      axis.title = element_text(
+        size = axis_title_size,
+        color = "black",
+        family = "Times New Roman"
+      ),
+      axis.title.x = element_text(
+        margin = margin(t = 9)
+      ),
+      axis.title.y = element_text(
+        margin = margin(r = 9)
+      ),
+      plot.title = element_blank(),
+      aspect.ratio = 1,
+      legend.position = c(0.50, 0.045),
+      legend.justification = c(0.5, 0),
+      legend.direction = "horizontal",
+      legend.title = element_blank(),
+      legend.text = element_text(
+        size = legend_text_size,
+        family = "Times New Roman",
+        color = "black"
+      ),
+      legend.background = element_rect(
+        fill = "white",
+        color = NA
+      ),
+      legend.key = element_blank(),
+      legend.key.width = unit(0.45, "cm"),
+      legend.spacing.x = unit(0.20, "cm"),
+      legend.margin = margin(0, 0, 0, 0),
+      plot.margin = margin(12, 12, 12, 12)
+    )
+  # 16. 绘图
+  P_proc <- ggplot() +
+    geom_segment(
+      data = seg_df,
+      aes(
+        x = x,
+        y = y,
+        xend = xend,
+        yend = yend
+      ),
+      color = "grey72",
+      linewidth = segment_width,
+      alpha = 0.85
+    ) +
+    geom_point(
+      data = plot_df,
+      aes(
+        x = Axis1,
+        y = Axis2,
+        color = Group,
+        shape = Group
+      ),
+      size = point_size,
+      alpha = 0.95
+    ) +
+    scale_color_manual(
+      values = c(
+        "Taxa" = taxa_color,
+        "Function" = function_color
+      )
+    ) +
+    scale_shape_manual(
+      values = c(
+        "Taxa" = 16,
+        "Function" = 17
+      )
+    ) +
+    annotate(
+      "text",
+      x = ann_x,
+      y = ann_y,
+      label = stat_label,
+      hjust = 0,
+      vjust = 1,
+      size = stat_text_size,
+      family = "Times New Roman",
+      lineheight = 1.1,
+      color = "black"
+    ) +
+    scale_x_continuous(
+      breaks = pretty(c(x_lower, x_upper), n = 4),
+      expand = c(0, 0)
+    ) +
+    scale_y_continuous(
+      breaks = pretty(c(y_lower, y_upper), n = 4),
+      expand = c(0, 0)
+    ) +
+    coord_cartesian(
+      xlim = c(x_lower, x_upper),
+      ylim = c(y_lower, y_upper)
+    ) +
+    labs(
+      title = NULL,
+      x = "Procrustes axis 1",
+      y = "Procrustes axis 2",
+      color = NULL,
+      shape = NULL
+    ) +
+    theme_proc +
+    guides(
+      color = guide_legend(
+        override.aes = list(
+          shape = c(16, 17),
+          size = point_size,
+          alpha = 1
+        )
+      ),
+      shape = "none"
+    )
+  P_proc
+}
+# 30. 按当前图片顺序拼接：a功能组成，b分类组成，c Procrustes
+abc <- build_ab()
+P_a <- abc$functional
+P_b <- abc$taxonomic
+P_c <- build_c()
+# 仅利用d-i已对齐的gtable作为上排参考，不替换原来的d-i对象
+top_alignment <- align_plots(plotlist=c(aligned_plots,list(P_a,P_b,P_c)),align="hv",axis="tblr",greedy=TRUE)
+P_top <- plot_grid(plotlist=top_alignment[7:9],ncol=3,nrow=1,align="none")
+# d-i作为原来的整体保留；增加一排高度，原下两排分配尺寸不变
+W_FINAL <- W
+H_FINAL <- H*1.5
+P_final <- plot_grid(P_top,P_combined,ncol=1,rel_heights=c(1,2),align="none")
+# 如当前参考图显示a-i编号；只叠加于整图，不修改单图对象
+ADD_PANEL_LABELS <- TRUE
+if(ADD_PANEL_LABELS){
+  P_final <- ggdraw(P_final)+draw_plot_label(label=letters[1:9],
+    x=rep(c(0.012,1/3+0.012,2/3+0.012),3),
+    y=rep(c(0.995,2/3-0.005,1/3-0.005),each=3),
+    hjust=0,vjust=1,size=22,fontfamily=FONT,fontface="plain")
+}
+# 31. 预览并仅导出一张九面板TIFF至桌面
+print(P_final)
+output_file <- file.path(OUT,"Figure3_a-i_600dpi.tiff")
+showtext_auto(enable=TRUE)
+showtext_opts(dpi=DPI)
+ggsave(filename=output_file,plot=P_final,width=W_FINAL,height=H_FINAL,
+       units="in",dpi=DPI,device="tiff",compression="lzw",bg="white")
+if(!file.exists(output_file)) stop("TIFF图片未成功生成。")
+cat("\n====================================\n")
+cat("Figure 3 a-i 九面板图绘制完成！\n")
+cat("原始数据行数：",nrow(raw_data),"\n")
+cat("Plot汇总数量：",nrow(d),"\n")
+cat("完整回归样地数量：",nrow(base),"\n")
+cat("输出尺寸：",W_FINAL,"×",H_FINAL,"inches\n")
+cat("字体：Times New Roman；坐标数字19 pt；坐标标题22 pt；统计注释5.8 mm\n")
+cat("输出位置：",output_file,"\n")
+cat("====================================\n")

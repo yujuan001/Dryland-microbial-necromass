@@ -1,0 +1,447 @@
+# 1. 首先读取剪切板数据
+raw_data <- read.delim("clipboard",header=TRUE,sep="\t",check.names=FALSE,stringsAsFactors=FALSE)
+dim(raw_data)
+names(raw_data)
+# 2. 加载R包
+options(stringsAsFactors=FALSE)
+set.seed(20261213)
+pkgs <- c("ggplot2","cowplot","showtext","sysfonts","scales")
+miss <- pkgs[!vapply(pkgs,requireNamespace,logical(1),quietly=TRUE)]
+if(length(miss)>0) install.packages(miss,repos="https://cloud.r-project.org")
+library(ggplot2)
+library(cowplot)
+library(showtext)
+library(sysfonts)
+library(scales)
+FONT <- "Times New Roman"
+DPI <- 600
+W <- 13
+H <- 12.75
+BOOT <- 1999L
+# 3. 注册字体
+font_regular <- "C:/Windows/Fonts/times.ttf"
+font_bold <- "C:/Windows/Fonts/timesbd.ttf"
+font_italic <- "C:/Windows/Fonts/timesi.ttf"
+font_bolditalic <- "C:/Windows/Fonts/timesbi.ttf"
+font_files <- c(font_regular,font_bold,font_italic,font_bolditalic)
+if(!all(file.exists(font_files))) stop("没有找到完整的Times New Roman字体文件。")
+sysfonts::font_add(family=FONT,regular=font_regular,bold=font_bold,italic=font_italic,bolditalic=font_bolditalic)
+showtext_auto(enable=TRUE)
+showtext_opts(dpi=DPI)
+# 4. 检查剪贴板数据
+if(!is.data.frame(raw_data)) stop("raw_data不是有效的数据框。")
+names(raw_data) <- trimws(gsub("\u00A0","",names(raw_data)))
+idx <- c("Y_index","A_index","S_index")
+tpm <- c("Y_TPM_sum","A_TPM_sum","S_TPM_sum")
+nec <- c("MNC","FNC","BNC")
+soil <- c("SWC","pH","NO3_N","NH4_N")
+required_cols <- c("Plot","Longitude","Latitude","AI","CUE","PDC_22.5%",idx,tpm,nec,soil)
+missing_cols <- setdiff(required_cols,names(raw_data))
+if(length(missing_cols)>0) stop("剪贴板缺少变量：",paste(missing_cols,collapse=", "))
+cat("原始数据：",nrow(raw_data),"行 ×",ncol(raw_data),"列\n")
+# 5. 提取分析变量
+num <- function(x) suppressWarnings(as.numeric(trimws(as.character(x))))
+dat <- data.frame(
+Plot=trimws(as.character(raw_data[["Plot"]])),
+lon=num(raw_data[["Longitude"]]),lat=num(raw_data[["Latitude"]]),
+AI=num(raw_data[["AI"]]),CUE=num(raw_data[["CUE"]]),
+PDC=num(raw_data[["PDC_22.5%"]]),
+Y_index=num(raw_data[["Y_index"]]),A_index=num(raw_data[["A_index"]]),S_index=num(raw_data[["S_index"]]),
+Y_TPM_sum=num(raw_data[["Y_TPM_sum"]]),A_TPM_sum=num(raw_data[["A_TPM_sum"]]),S_TPM_sum=num(raw_data[["S_TPM_sum"]]),
+MNC=num(raw_data[["MNC"]]),FNC=num(raw_data[["FNC"]]),BNC=num(raw_data[["BNC"]]),
+SWC=num(raw_data[["SWC"]]),pH=num(raw_data[["pH"]]),
+NO3_N=num(raw_data[["NO3_N"]]),NH4_N=num(raw_data[["NH4_N"]])
+)
+dat <- dat[!is.na(dat$Plot)&nzchar(dat$Plot)&toupper(dat$Plot)!="NA",,drop=FALSE]
+if(nrow(dat)==0) stop("不存在有效Plot。")
+# 6. 按Plot取均值
+mean_na <- function(x){
+x <- x[is.finite(x)]
+if(length(x)==0) return(NA_real_)
+mean(x)
+}
+numvars <- setdiff(names(dat),"Plot")
+d <- aggregate(dat[,numvars,drop=FALSE],by=list(Plot=dat$Plot),FUN=mean_na)
+d$N_observations <- as.integer(table(dat$Plot)[d$Plot])
+cat("Plot汇总后样地数量：",nrow(d),"\n")
+if(nrow(d)!=74) warning("当前Plot数量为",nrow(d),"，与预期74个样地不一致。")
+# 7. 残体碳单位转换
+d[nec] <- lapply(d[nec],function(x)x/1000)
+d$DIN <- d$NO3_N+d$NH4_N
+if(any(is.finite(d$CUE)&(d$CUE<0|d$CUE>1))) stop("CUE超出0–1范围，请检查原始单位。")
+# 8. 构建策略对数比值
+finite <- function(dat,cols){
+apply(dat[,cols,drop=FALSE],1,function(x)all(is.finite(x)))
+}
+vt <- finite(d,tpm)&apply(d[,tpm,drop=FALSE],1,function(x)all(is.finite(x)&x>0))
+d$BAY <- NA_real_
+d$BS <- NA_real_
+d$BAY[vt] <- log(d$A_TPM_sum[vt])-log(d$Y_TPM_sum[vt])
+d$BS[vt] <- log(d$S_TPM_sum[vt])-.5*(log(d$A_TPM_sum[vt])+log(d$Y_TPM_sum[vt]))
+# 9. 完整样本筛选
+required3 <- c("AI","lon","lat","PDC",nec,idx,"BAY","BS")
+positive <- c("PDC",nec)
+d$Fig3_complete <- finite(d,required3)&apply(d[,positive,drop=FALSE],1,function(x)all(is.finite(x)&x>0))
+d$common_complete <- d$Fig3_complete&is.finite(d$CUE)
+base3 <- d[d$Fig3_complete,,drop=FALSE]
+base <- d[d$common_complete,,drop=FALSE]
+cat("Fig3完整样地数量：",nrow(base3),"\n")
+cat("Figure4共同完整样地数量：",nrow(base),"\n")
+cat("排除样地数量：",sum(!d$common_complete),"\n")
+if(nrow(base)<20) stop("完整分析样地数量不足20。")
+# 10. 输出目录
+desktop_candidates <- unique(c(
+tryCatch(utils::readRegistry("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders",hive="HCU")[["Desktop"]],error=function(e)NULL),
+file.path(Sys.getenv("USERPROFILE"),"Desktop"),
+file.path(Sys.getenv("USERPROFILE"),"桌面"),
+file.path(Sys.getenv("OneDrive"),"Desktop"),
+file.path(Sys.getenv("OneDrive"),"桌面")
+))
+desktop_candidates <- desktop_candidates[!is.na(desktop_candidates)&nzchar(desktop_candidates)&dir.exists(desktop_candidates)]
+if(length(desktop_candidates)==0) stop("无法识别桌面路径。")
+DESKTOP <- normalizePath(desktop_candidates[1],winslash="/")
+OUT <- file.path(DESKTOP,paste0("Figure4_CUE_",format(Sys.time(),"%Y%m%d_%H%M%S")))
+dir.create(OUT,recursive=TRUE,showWarnings=FALSE)
+if(!dir.exists(OUT)) stop("无法创建输出目录。")
+savecsv <- function(x,name){
+write.csv(x,file.path(OUT,name),row.names=FALSE,fileEncoding="UTF-8")
+}
+# 11. 极端值识别
+flag <- function(x){
+q <- quantile(x,c(.25,.75))
+x<q[1]-3*diff(q)|x>q[2]+3*diff(q)
+}
+base$extreme <- Reduce(`|`,lapply(c(lapply(base[c("PDC",nec)],log10),base[c("BAY","BS","CUE")]),flag))
+d$extreme <- base$extreme[match(d$Plot,base$Plot)]
+cat("极端值样地数量：",sum(base$extreme),"\n")
+# 12. 数据转换与标准化
+ctrl0 <- c("AI","PDC","lon","lat")
+strategy <- c("BAY","BS")
+z <- function(x){
+sx <- sd(x)
+if(!is.finite(sx)||sx==0) stop("变量方差为零或存在无效值。")
+as.numeric(scale(x))
+}
+prep <- function(dat,logcarbon=TRUE,extra=character()){
+zz <- dat[,unique(c(required3,"CUE",extra)),drop=FALSE]
+if(logcarbon) zz[c("PDC",nec)] <- lapply(zz[c("PDC",nec)],log10)
+as.data.frame(lapply(zz,z))
+}
+# 13. 回归模型函数
+fit <- function(dat,v,terms){
+m <- lm(reformulate(terms,v),data=dat,na.action=na.fail)
+if(anyNA(coef(m))) stop("模型存在秩亏：",v," ~ ",paste(terms,collapse="+"))
+m
+}
+r2 <- function(m) summary(m)$r.squared
+ar2 <- function(m) summary(m)$adj.r.squared
+contrast <- function(m0,m1){
+stopifnot(nobs(m0)==nobs(m1))
+a <- anova(m0,m1)
+rss0 <- deviance(m0)
+rss1 <- deviance(m1)
+c(delta_R2=r2(m1)-r2(m0),delta_adjusted_R2=ar2(m1)-ar2(m0),
+partial_R2=(rss0-rss1)/rss0,F=a$F[2],df_added=a$Df[2],p=a$`Pr(>F)`[2])
+}
+coefstat <- function(m,v){
+a <- coef(summary(m))[v,]
+ci <- confint(m,parm=v)
+c(beta=unname(a[1]),lo=unname(ci[1]),hi=unname(ci[2]),
+partial_R2=unname(a[3]^2/(a[3]^2+df.residual(m))),p=unname(a[4]))
+}
+# 14. 主分析函数
+run <- function(dat,scenario,logcarbon=TRUE,extra=character()){
+zz <- prep(dat,logcarbon,extra)
+ctrl <- c(ctrl0,extra)
+block <- list()
+cf <- list()
+modelstats <- list()
+for(v in nec){
+m0 <- fit(zz,v,ctrl)
+ms <- fit(zz,v,c(ctrl,strategy))
+mc <- fit(zz,v,c(ctrl,"CUE"))
+mf <- fit(zz,v,c(ctrl,strategy,"CUE"))
+models <- list(Base=m0,Strategy=ms,CUE=mc,Full=mf)
+modelstats[[v]] <- do.call(rbind,lapply(names(models),function(k){
+data.frame(scenario=scenario,response=v,model=k,n=nobs(models[[k]]),R2=r2(models[[k]]),adjusted_R2=ar2(models[[k]]),AIC=AIC(models[[k]]))
+}))
+bb <- list(Strategy_vs_Base=contrast(m0,ms),CUE_vs_Base=contrast(m0,mc),
+Strategy_given_CUE=contrast(mc,mf),CUE_given_Strategy=contrast(ms,mf))
+block[[v]] <- do.call(rbind,lapply(names(bb),function(k){
+cbind(data.frame(scenario=scenario,response=v,comparison=k,n=nrow(zz)),as.data.frame(as.list(bb[[k]])))
+}))
+cc <- list(CUE_vs_Base=coefstat(mc,"CUE"),CUE_given_Strategy=coefstat(mf,"CUE"),
+BAY_vs_Base=coefstat(ms,"BAY"),BAY_given_CUE=coefstat(mf,"BAY"),
+BS_vs_Base=coefstat(ms,"BS"),BS_given_CUE=coefstat(mf,"BS"))
+cf[[v]] <- do.call(rbind,lapply(names(cc),function(k){
+cbind(data.frame(scenario=scenario,response=v,comparison=k,n=nrow(zz)),as.data.frame(as.list(cc[[k]])))
+}))
+}
+b <- do.call(rbind,block)
+co <- do.call(rbind,cf)
+family <- ifelse(b$comparison%in%c("Strategy_vs_Base","CUE_vs_Base"),"primary","conditional")
+b$q <- ave(b$p,family,FUN=function(x)p.adjust(x,"BH"))
+co$q <- ave(co$p,ifelse(grepl("^CUE",co$comparison),"CUE","balances"),FUN=function(x)p.adjust(x,"BH"))
+list(zz=zz,block=b,coef=co,models=do.call(rbind,modelstats),ctrl=ctrl)
+}
+# 15. 主分析及敏感性分析
+main <- run(base,"primary_common_sites")
+runs <- list(main,run(base,"raw_carbon",FALSE))
+if(any(base$extreme)&&sum(!base$extreme)>=20){
+runs <- c(runs,list(run(base[!base$extreme,,drop=FALSE],"outer_fence_excluded")))
+}
+extra <- c("SWC","pH","DIN")
+ds <- base[finite(base,extra),,drop=FALSE]
+if(nrow(ds)>=25){
+runs <- c(runs,list(run(ds,"soil_complete_base"),run(ds,"additional_soil_controls",extra=extra)))
+}
+stats_block <- do.call(rbind,lapply(runs,`[[`,"block"))
+stats_coef <- do.call(rbind,lapply(runs,`[[`,"coef"))
+stats_models <- do.call(rbind,lapply(runs,`[[`,"models"))
+savecsv(d,"01_site_matching_QA.csv")
+savecsv(base,"02_common_site_data.csv")
+savecsv(stats_block,"03_nested_block_tests.csv")
+savecsv(stats_coef,"04_standardized_coefficients.csv")
+savecsv(stats_models,"05_model_fit_statistics.csv")
+# 16. Fig3原始样本核对
+zz3 <- base3[,required3,drop=FALSE]
+zz3[c("PDC",nec)] <- lapply(zz3[c("PDC",nec)],log10)
+zz3 <- as.data.frame(lapply(zz3,z))
+audit3 <- do.call(rbind,lapply(nec,function(v){
+cbind(data.frame(response=v,n=nrow(zz3)),
+as.data.frame(as.list(contrast(fit(zz3,v,ctrl0),fit(zz3,v,c(ctrl0,strategy)))))
+}))
+audit3$q <- p.adjust(audit3$p,"BH")
+savecsv(audit3,"06_Fig3_original_sample_recheck.csv")
+# 17. VIF共线性检验
+zz <- main$zz
+terms <- c(ctrl0,strategy,"CUE")
+vif <- sapply(terms,function(v)1/(1-r2(fit(zz,v,setdiff(terms,v)))))
+vif_table <- data.frame(variable=names(vif),VIF=unname(vif))
+savecsv(vif_table,"07_full_model_VIF.csv")
+# 18. 配对Bootstrap
+diffstat <- function(dat,v){
+m0 <- fit(dat,v,ctrl0)
+ms <- fit(dat,v,c(ctrl0,strategy))
+mc <- fit(dat,v,c(ctrl0,"CUE"))
+c(raw=r2(ms)-r2(mc),adjusted=ar2(ms)-ar2(mc))
+}
+boot <- array(NA_real_,dim=c(BOOT,length(nec),2),dimnames=list(NULL,nec,c("raw","adjusted")))
+for(i in seq_len(BOOT)){
+b <- zz[sample.int(nrow(zz),replace=TRUE),,drop=FALSE]
+for(v in nec){
+boot[i,v,] <- tryCatch(diffstat(b,v),error=function(e)c(NA_real_,NA_real_))
+}
+}
+bootstat <- do.call(rbind,lapply(nec,function(v){
+do.call(rbind,lapply(c("raw","adjusted"),function(k){
+x <- boot[,v,k]
+x <- x[is.finite(x)]
+ci <- if(length(x)>=.9*BOOT) quantile(x,c(.025,.975),names=FALSE) else c(NA,NA)
+data.frame(response=v,metric=k,difference=unname(diffstat(zz,v)[k]),lo=ci[1],hi=ci[2],valid_replicates=length(x))
+}))
+}))
+savecsv(bootstat,"08_paired_bootstrap_strategy_minus_CUE.csv")
+# 19. 原始关联
+rawfit <- function(x,y){
+m <- lm(y~x)
+a <- summary(m)
+c(R2=a$r.squared,p=a$coefficients["x",4])
+}
+rawstats <- do.call(rbind,c(
+lapply(c("AI",idx),function(k){
+cbind(data.frame(response="CUE",predictor=k),as.data.frame(as.list(rawfit(base[[k]],base$CUE))))
+}),
+lapply(nec,function(k){
+cbind(data.frame(response=k,predictor="CUE"),as.data.frame(as.list(rawfit(base$CUE,base[[k]]))))
+})
+))
+rawstats$q <- p.adjust(rawstats$p,"BH")
+savecsv(rawstats,"09_unadjusted_relationships.csv")
+cat("\n主分析结果：\n")
+print(main$block)
+cat("\nBootstrap结果：\n")
+print(bootstat)
+cat("\nVIF结果：\n")
+print(vif_table)
+# 20. 原始配色
+pal <- c(MNC="#3478B9",FNC="#14917E",BNC="#D58B22")
+cs <- c(Y_index="#3478B9",A_index="#E1A12D",S_index="#9363AA")
+cuecol <- "#C4784A"
+# 21. 绘图参数
+axis_number_size <- 19
+axis_title_size <- 22
+stat_text_size <- 5.8
+legend_text_size <- 16.5
+border_width <- 0.9
+tick_width <- 0.8
+point_size <- 3.5
+regression_width <- 1.4
+Y_TITLE_GAP <- 2
+# 22. 统一绘图主题
+theme_pub <- theme_bw(base_size=18,base_family=FONT)+
+theme(
+text=element_text(family=FONT,color="black"),
+plot.title=element_blank(),plot.subtitle=element_blank(),
+axis.title=element_text(family=FONT,size=axis_title_size,color="black"),
+axis.text=element_text(family=FONT,size=axis_number_size,color="black"),
+panel.grid=element_blank(),panel.border=element_blank(),axis.line=element_blank(),
+axis.line.x.bottom=element_line(color="black",linewidth=border_width),
+axis.line.y.left=element_line(color="black",linewidth=border_width),
+axis.line.x.top=element_blank(),axis.line.y.right=element_blank(),
+axis.ticks=element_line(color="black",linewidth=tick_width),
+axis.ticks.length=grid::unit(0.16,"cm"),
+axis.title.x=element_text(family=FONT,margin=margin(t=9)),
+axis.title.y=element_text(family=FONT,margin=margin(r=9)),
+plot.margin=margin(12,12,12,12),
+panel.background=element_rect(fill="white",color=NA),
+plot.background=element_rect(fill="white",color=NA),
+legend.position="none",aspect.ratio=1
+)
+theme_y_close <- theme(axis.title.y=element_text(family=FONT,size=axis_title_size,color="black",margin=margin(r=Y_TITLE_GAP)))
+# 23. f图图例
+F_LEGEND_X <- .55
+F_LEGEND_Y <- .96
+ltheme <- theme(
+legend.position=c(F_LEGEND_X,F_LEGEND_Y),
+legend.justification=c(.5,1),
+legend.direction="horizontal",
+legend.title=element_blank(),
+legend.text=element_text(size=legend_text_size,family=FONT,color="black"),
+legend.key.width=grid::unit(.45,"cm"),
+legend.key.height=grid::unit(.30,"cm"),
+legend.spacing.x=grid::unit(.20,"cm"),
+legend.margin=margin(0,0,0,0),
+legend.background=element_blank(),
+legend.key=element_blank(),
+legend.box.background=element_blank()
+)
+# 24. q值格式
+qtxt <- function(p){
+if(p<.001) "q < 0.001" else sprintf("q = %.3f",p)
+}
+# 25. 统一散点图绘图函数
+scatter <- function(dd,col,xlab,ylab,lab,signif,xlim=NULL,ylim=NULL,band=NULL){
+g <- ggplot(dd,aes(x,y))+
+geom_point(colour=col,size=point_size,alpha=.57)+
+labs(x=xlab,y=ylab)+theme_pub
+if(is.null(band)){
+g <- g+geom_smooth(method="lm",formula=y~x,se=TRUE,colour=col,fill=col,alpha=.17,linewidth=regression_width,linetype=if(signif)"solid" else "dashed")
+}else{
+g <- g+
+geom_ribbon(data=band,aes(x=x,ymin=lo,ymax=hi),inherit.aes=FALSE,fill=col,alpha=.17)+
+geom_line(data=band,aes(x=x,y=fit),inherit.aes=FALSE,colour=col,linewidth=regression_width,linetype=if(signif)"solid" else "dashed")
+}
+g+
+annotate("text",x=-Inf,y=Inf,label=lab,hjust=-.06,vjust=1.15,family=FONT,size=stat_text_size,lineheight=1.05,color="black")+
+scale_x_continuous(expand=expansion(mult=.06))+
+scale_y_continuous(expand=expansion(mult=c(.08,.30)))+
+coord_cartesian(xlim=xlim,ylim=ylim,clip="on")
+}
+# 26. a-d图
+rawplot <- function(k,xlab,col){
+s <- rawstats[rawstats$response=="CUE"&rawstats$predictor==k,,drop=FALSE]
+dd <- data.frame(x=base[[k]],y=base$CUE)
+scatter(dd,col,xlab,"CUE",paste0(sprintf("R² = %.2f",s$R2),"\n",qtxt(s$q)),s$q<.05,ylim=range(base$CUE))
+}
+pa <- rawplot("AI","Aridity index (AI)",cuecol)
+pb <- rawplot("Y_index","Y-strategy",cs["Y_index"])
+pc <- rawplot("A_index","A-strategy",cs["A_index"])
+pd <- rawplot("S_index","S-strategy",cs["S_index"])
+# 27. e图：仅增加横坐标右侧留白，避免0.12被截断
+dd <- do.call(rbind,lapply(nec,function(v){
+data.frame(CUE=base$CUE,Carbon=base[[v]],response=v)
+}))
+dd$response <- factor(dd$response,levels=nec)
+rs <- rawstats[match(nec,rawstats$response),,drop=FALSE]
+rs$response <- factor(rs$response,levels=nec)
+rs$lab <- paste0(rs$response,": ",vapply(rs$q,qtxt,character(1)))
+rs$y <- max(dd$Carbon)*c(1.40,1.27,1.14)
+pe <- ggplot(dd,aes(CUE,Carbon,colour=response,fill=response))+
+geom_point(alpha=.4,size=point_size)+
+scale_colour_manual(values=pal)+
+scale_fill_manual(values=pal)+
+geom_smooth(aes(linetype=response),method="lm",formula=y~x,se=TRUE,alpha=.12,linewidth=regression_width)+
+scale_linetype_manual(values=setNames(ifelse(rs$q<.05,"solid","dashed"),nec))+
+geom_text(data=rs,aes(x=-Inf,y=y,label=lab,colour=response),inherit.aes=FALSE,hjust=-.05,size=stat_text_size,family=FONT)+
+labs(x="CUE",y=expression("Necromass C (mg g"^-1*")"))+
+theme_pub+
+scale_x_continuous(expand=expansion(mult=c(.06,.22)))+
+scale_y_continuous(expand=expansion(mult=c(.05,.05)))
+# 28. f图
+bf <- main$block[main$block$comparison%in%c("Strategy_vs_Base","CUE_vs_Base"),,drop=FALSE]
+bf$block <- factor(ifelse(bf$comparison=="Strategy_vs_Base","Y-A-S","CUE"),levels=c("Y-A-S","CUE"))
+bf$response <- factor(bf$response,levels=nec)
+bf$lab <- paste0(sprintf("%.1f",100*bf$delta_R2),"%")
+bf$star <- ifelse(bf$q<.001,"***",ifelse(bf$q<.01,"**",ifelse(bf$q<.05,"*","")))
+bf$lab <- ifelse(bf$star!="",paste0(bf$lab,"\n",bf$star),bf$lab)
+pos <- position_dodge(width=.75)
+F_Y_UPPER <- max(100*bf$delta_R2,1)*1.55
+pf <- ggplot(bf,aes(response,100*delta_R2,fill=block))+
+geom_col(position=pos,width=.64)+
+geom_text(aes(label=lab),position=pos,vjust=-.30,size=stat_text_size,family=FONT,lineheight=.95)+
+scale_fill_manual(values=c("Y-A-S"="#537BA5","CUE"=cuecol))+
+labs(x=NULL,y=expression("Incremental "*R^2*" (%)"))+
+theme_pub+ltheme+
+scale_x_discrete(expand=expansion(add=.80))+
+scale_y_continuous(limits=c(0,F_Y_UPPER),expand=expansion(mult=c(0,.03)))
+# 29. g-i图偏回归分析
+partial_data <- function(v){
+mx <- fit(zz,"CUE",ctrl0)
+my <- fit(zz,v,ctrl0)
+full <- fit(zz,v,c(ctrl0,"CUE"))
+xr <- residuals(mx)
+yr <- residuals(my)
+slope <- unname(coef(full)["CUE"])
+xx <- seq(min(xr),max(xr),length.out=150)
+se <- sqrt(deviance(full)/df.residual(full)/sum(xr^2))*abs(xx)
+crit <- qt(.975,df.residual(full))
+pred <- slope*xx
+s <- main$coef[main$coef$response==v&main$coef$comparison=="CUE_vs_Base",,drop=FALSE]
+s$q <- main$block$q[main$block$response==v&main$block$comparison=="CUE_vs_Base"]
+list(dat=data.frame(x=xr,y=yr),band=data.frame(x=xx,fit=pred,lo=pred-crit*se,hi=pred+crit*se),s=s)
+}
+pp <- setNames(lapply(nec,partial_data),nec)
+xr <- range(unlist(lapply(pp,function(o)o$dat$x)))
+yr <- range(unlist(lapply(pp,function(o)c(o$dat$y,o$band$lo,o$band$hi))))
+ppart <- function(v){
+o <- pp[[v]]
+s <- o$s
+scatter(o$dat,pal[v],"Adjusted CUE (SD)",paste0("Adjusted ",v," (SD)"),
+paste0(sprintf("β = %.2f",s$beta),"\n",sprintf("Partial R² = %.2f",s$partial_R2),"\n",qtxt(s$q)),
+s$q<.05,xlim=xr,ylim=yr,band=o$band)+theme_y_close
+}
+pg <- ppart("MNC")
+ph <- ppart("FNC")
+pi <- ppart("BNC")
+# 30. 九宫格拼图
+all_plots <- list(pa,pb,pc,pd,pe,pf,pg,ph,pi)
+aligned_plots <- align_plots(plotlist=all_plots,align="hv",axis="tblr",greedy=TRUE)
+P_combined <- plot_grid(plotlist=aligned_plots,ncol=3,nrow=3,align="none")
+# 31. 不添加a-i面板编号
+P_final <- P_combined
+# 32. 仅输出600 DPI TIFF
+W_FINAL <- W
+H_FINAL <- H
+output_file <- file.path(OUT,"Figure4_600dpi.tiff")
+showtext_auto(enable=TRUE)
+showtext_opts(dpi=DPI)
+ggsave(filename=output_file,plot=P_final,width=W_FINAL,height=H_FINAL,units="in",dpi=DPI,device="tiff",compression="lzw",bg="white",limitsize=FALSE)
+if(!file.exists(output_file)) stop("TIFF图片未成功生成。")
+# 33. 输出信息
+cat("\n============================================\n")
+cat("Figure 4 九宫格绘制完成！\n")
+cat("原始数据行数：",nrow(raw_data),"\n")
+cat("Plot汇总数量：",nrow(d),"\n")
+cat("共同完整分析样地：",nrow(base),"\n")
+cat("字体：Times New Roman\n")
+cat("坐标刻度：19 pt\n")
+cat("坐标标题：22 pt\n")
+cat("统计注释：5.8 mm\n")
+cat("子图编号：不显示\n")
+cat("分辨率：600 DPI\n")
+cat("画布尺寸：",W_FINAL,"×",H_FINAL,"inches\n")
+cat("输出格式：TIFF (LZW)\n")
+cat("输出位置：",output_file,"\n")
+cat("============================================\n")
+print(P_final)

@@ -1,0 +1,101 @@
+# Figure 1 | Conceptual hypotheses for microbial necromass carbon
+# Base R + grid. No external packages or data required.
+# All slopes are schematic predictions, not estimates.
+# The identical slopes in b and c do not imply equal biological effects.
+# Run with source('Figure1_Necromass_Final.R') in standard R.
+
+library(grid)
+W <- 11.4; H <- 4.05
+out <- getwd()
+cols <- c('#00877D', '#C47C00', '#246BB0')
+ink <- '#202020'; grey <- '#737980'; null <- '#A3A7AA'
+if (.Platform$OS.type == 'windows') {
+  windowsFonts(TNR = windowsFont('Times New Roman'))
+  screen_family <- 'TNR'
+  export_family <- 'Times New Roman'
+} else {
+  screen_family <- export_family <- 'serif'
+}
+
+make_figure <- function(family = export_family) {
+  grid.newpage()
+  pushViewport(viewport(width = unit(W, 'in'), height = unit(H, 'in')))
+  on.exit(popViewport())
+  txt <- function(label, x, y, size = 12, col = ink,
+                  face = 'plain', just = 'centre', rot = 0) {
+    grid.text(label, unit(x, 'in'), unit(y, 'in'), just = just, rot = rot,
+              gp = gpar(fontfamily = family, fontsize = size,
+                        col = col, fontface = face, lineheight = 1.06))
+  }
+  seg <- function(x1, y1, x2, y2, col = ink, lwd = 1.6, lty = 1) {
+    grid.segments(unit(x1, 'in'), unit(y1, 'in'),
+                  unit(x2, 'in'), unit(y2, 'in'),
+                  gp = gpar(col = col, lwd = lwd, lty = lty,
+                            lineend = 'round'))
+  }
+  left <- c(0.85, 4.40, 7.95)
+  bottom <- 0.76; pw <- 2.85; ph <- 2.85
+  heads <- c('Plant carbon limitation', 'Microbial resource allocation',
+             'Microbial carbon use efficiency')
+  xlabels <- c('Standardized plant carbon predictor',
+               'Acquisition-to-yield balance, ln(A/Y)',
+               'Carbon use efficiency (CUE)')
+  xx <- function(i, x) left[i] + pw*x
+  yy <- function(y) bottom + ph*y
+  pred <- function(i, y0, y1, col, lwd = 3.4, lty = 1) {
+    seg(xx(i, .07), yy(y0), xx(i, .93), yy(y1), col, lwd, lty)
+  }
+  for (i in 1:3) {
+    txt(letters[i], left[i]-.15, 3.82, 16, face = 'bold', just = 'left')
+    txt(heads[i], left[i]+pw/2, 3.82, 13.0, face = 'bold')
+    seg(left[i], bottom, left[i]+pw, bottom)
+    seg(left[i], bottom, left[i], bottom+ph)
+    for (j in c(.07, .93)) {
+      seg(xx(i,j), bottom, xx(i,j), bottom-.065, lwd = 1.3)
+    }
+    txt('Low', xx(i,.07), bottom-.18, 11.5)
+    txt('High', xx(i,.93), bottom-.18, 11.5)
+    txt(xlabels[i], left[i]+pw/2, .24, 12.2)
+    if (i == 1) {
+      # Common schematic starting point; contrast in slope only.
+      pred(i, .18, .40, grey, 2.35, 2)
+      pred(i, .18, .82, cols[i])
+      txt('Plant-derived C', xx(i,.93), yy(.89), 12.3, cols[i], just='right')
+      txt('Standing biomass', xx(i,.93), yy(.215), 12.0, grey, just='right')
+    } else {
+      # Horizontal null: no relationship, not zero necromass concentration.
+      pred(i, .50, .50, null, 1.9, 2)
+      pred(i, .18, .82, cols[i])
+    }
+  }
+  txt('Expected microbial necromass C', .23, bottom+ph/2, 13.6, rot=90)
+  invisible(NULL)
+}
+
+# Preview in ordinary R graphics window. Exports go to getwd().
+if (interactive()) {
+  dev.new(width=W, height=H)
+  make_figure(screen_family)
+}
+if (capabilities('cairo')) {
+  cairo_pdf(file.path(out,'Figure1_Necromass_Final.pdf'),
+            width=W,height=H,family=export_family,bg='white')
+  make_figure(); dev.off()
+  png(file.path(out,'Figure1_Necromass_Final.png'),width=W,height=H,
+      units='in',res=300,type='cairo',bg='white')
+  make_figure(); dev.off()
+  tiff(file.path(out,'Figure1_Necromass_Final_1200dpi.tiff'),
+       width=W,height=H,units='in',res=1200,type='cairo',
+       compression='lzw',bg='white')
+  make_figure(); dev.off()
+} else {
+  pdf(file.path(out,'Figure1_Necromass_Final.pdf'),width=W,height=H,
+      family='Times',bg='white')
+  make_figure('Times'); dev.off()
+  png(file.path(out,'Figure1_Necromass_Final.png'),width=W,height=H,
+      units='in',res=300,bg='white')
+  make_figure(screen_family); dev.off()
+  tiff(file.path(out,'Figure1_Necromass_Final_1200dpi.tiff'),
+       width=W,height=H,units='in',res=1200,compression='lzw',bg='white')
+  make_figure(screen_family); dev.off()
+}

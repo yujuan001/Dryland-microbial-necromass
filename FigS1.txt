@@ -1,0 +1,237 @@
+# ============================================================
+# Extended Data Fig.1 | Sampling coverage and data availability
+# a: AI频数分布直方图
+# b: 有效样本与缺失样本堆叠柱状图
+# 剪切板读取 + Plot均值 + 保留缺失值
+# Times New Roman | 仅输出600 dpi TIFF
+# ============================================================
+
+# 1. 加载R包
+packages <- c("dplyr","tidyr","ggplot2","patchwork")
+for (pkg in packages) {
+  if (!requireNamespace(pkg,quietly = TRUE)) install.packages(pkg)
+  suppressPackageStartupMessages(library(pkg,character.only = TRUE))
+}
+
+# 2. 读取剪切板数据
+raw_data <- read.delim(
+  "clipboard",header = TRUE,sep = "\t",
+  check.names = FALSE,stringsAsFactors = FALSE,
+  na.strings = c("NA","","NaN","NULL")
+)
+names(raw_data) <- trimws(names(raw_data))
+font_family <- "Times New Roman"
+output_dir <- file.path(Sys.getenv("USERPROFILE"),"Desktop")
+if (.Platform$OS.type == "windows") {
+  windowsFonts(TNR = windowsFont("Times New Roman"))
+}
+
+# 3. 定义变量及数据模块
+response_vars <- c("FNC","BNC","MNC")
+predictor_vars <- c(
+  "MAT","MAP",
+  "DIN","DOC","DIP","pH","SWC","PDC_22.5%",
+  "AGB","BGB",
+  "Y_index","A_index","S_index",
+  "CUE","MBC"
+)
+numeric_vars <- unique(c("AI",response_vars,predictor_vars))
+required_cols <- c("Plot",numeric_vars)
+missing_cols <- setdiff(required_cols,names(raw_data))
+if (length(missing_cols) > 0) {
+  stop("缺少数据列：",paste(missing_cols,collapse = ", "))
+}
+
+modules <- list(
+  "Necromass C" = c("FNC","BNC","MNC"),
+  "Plant-derived C" = "PDC_22.5%",
+  "Climate" = c("AI","MAT","MAP"),
+  "Soil properties" = c("DIN","DOC","DIP","pH","SWC"),
+  "Plant biomass" = c("AGB","BGB"),
+  "Life-history strategies" = c("Y_index","A_index","S_index"),
+  "Microbial traits" = c("CUE","MBC"),
+  "Full model" = c(response_vars,predictor_vars)
+)
+module_order <- names(modules)
+
+# 4. 数据清洗并按照Plot计算均值
+# 不删除存在部分缺失值的Plot
+mean_safe <- function(x) {
+  if (all(is.na(x))) return(NA_real_)
+  mean(x,na.rm = TRUE)
+}
+plot_data <- raw_data %>%
+  mutate(Plot = trimws(as.character(Plot))) %>%
+  filter(!is.na(Plot),Plot != "") %>%
+  mutate(across(all_of(numeric_vars),
+                ~ suppressWarnings(as.numeric(as.character(.x))))) %>%
+  mutate(across(all_of(numeric_vars),
+                ~ replace(.x,!is.finite(.x),NA_real_))) %>%
+  group_by(Plot) %>%
+  summarise(across(all_of(numeric_vars),mean_safe),.groups = "drop")
+
+total_plots <- nrow(plot_data)
+if (total_plots == 0) stop("没有有效Plot记录。")
+
+# 5. 统计各数据模块有效样本数量
+# 模块内全部指标有效才计为完整Plot
+module_summary <- data.frame(
+  Module = module_order,
+  Available = sapply(modules,function(vars) {
+    sum(complete.cases(plot_data[,vars,drop = FALSE]))
+  }),
+  stringsAsFactors = FALSE
+) %>%
+  mutate(
+    Missing = total_plots - Available,
+    Percentage = Available / total_plots * 100,
+    Label = paste0(Available,"/",total_plots),
+    Module = factor(Module,levels = rev(module_order))
+  )
+
+cat("\n============ 样本覆盖统计 ============\n")
+cat("原始记录数量：",nrow(raw_data),"\n")
+cat("Plot总数量：",total_plots,"\n")
+cat("AI有效Plot数量：",sum(!is.na(plot_data$AI)),"\n")
+print(module_summary,row.names = FALSE)
+
+# 6. 转换为堆叠柱状图数据
+bar_data <- module_summary %>%
+  pivot_longer(
+    cols = c("Available","Missing"),
+    names_to = "Status",
+    values_to = "Count"
+  ) %>%
+  mutate(Status = factor(Status,levels = c("Available","Missing")))
+
+status_colors <- c(
+  "Available" = "#4C78A8",
+  "Missing" = "#D9D9D9"
+)
+
+# 7. 统一绘图主题
+base_theme <- theme_classic(
+  base_family = font_family,base_size = 9
+) +
+  theme(
+    axis.text = element_text(size = 9,colour = "black"),
+    axis.title = element_text(size = 10,colour = "black"),
+    axis.line = element_line(linewidth = 0.4,colour = "black"),
+    axis.ticks = element_line(linewidth = 0.4,colour = "black"),
+    axis.ticks.length = grid::unit(1.3,"mm"),
+    plot.tag = element_text(size = 12,face = "bold",colour = "black"),
+    plot.tag.position = "topleft",
+    panel.grid = element_blank(),
+    panel.background = element_rect(fill = "white",colour = NA),
+    plot.background = element_rect(fill = "white",colour = NA),
+    plot.margin = margin(4,5,4,5),
+    legend.title = element_blank(),
+    legend.text = element_text(size = 9,colour = "black")
+  )
+
+# ============================================================
+# 8. Panel a | AI频数分布直方图
+# ============================================================
+ai_data <- plot_data %>% filter(!is.na(AI))
+if (nrow(ai_data) == 0) stop("没有有效AI数据。")
+
+p_a <- ggplot(ai_data,aes(x = AI)) +
+  geom_histogram(
+    bins = 15,
+    fill = "#80A8B3",
+    colour = "white",
+    linewidth = 0.35
+  ) +
+  scale_x_continuous(
+    breaks = scales::breaks_pretty(n = 5),
+    expand = expansion(mult = c(0.02,0.04))
+  ) +
+  scale_y_continuous(
+    breaks = scales::breaks_pretty(n = 5),
+    expand = expansion(mult = c(0,0.08))
+  ) +
+  labs(
+    x = "Aridity index (AI)",
+    y = "Number of plots",
+    tag = "a"
+  ) +
+  base_theme
+
+# ============================================================
+# 9. Panel b | 有效样本与缺失样本堆叠柱状图
+# ============================================================
+axis_breaks <- sort(unique(c(
+  seq(0,total_plots,by = 20),total_plots
+)))
+
+p_b <- ggplot(bar_data,aes(x = Count,y = Module,fill = Status)) +
+  geom_col(
+    width = 0.68,
+    colour = NA,
+    position = position_stack(reverse = TRUE)
+  ) +
+  geom_text(
+    data = module_summary,
+    aes(x = total_plots,y = Module,label = Label),
+    inherit.aes = FALSE,
+    hjust = -0.25,
+    size = 3,
+    family = font_family,
+    colour = "black"
+  ) +
+  scale_fill_manual(
+    values = status_colors,
+    breaks = c("Available","Missing"),
+    drop = FALSE
+  ) +
+  scale_x_continuous(
+    breaks = axis_breaks,
+    expand = expansion(mult = c(0,0.18))
+  ) +
+  scale_y_discrete(
+    expand = expansion(add = c(0.5,0.5))
+  ) +
+  labs(
+    x = "Number of plots",
+    y = NULL,
+    fill = NULL,
+    tag = "b"
+  ) +
+  base_theme +
+  theme(
+    axis.text.y = element_text(size = 8.5,colour = "black"),
+    axis.ticks.y = element_blank(),
+    legend.position = "bottom",
+    legend.direction = "horizontal",
+    legend.key.width = grid::unit(4,"mm"),
+    legend.key.height = grid::unit(3.5,"mm"),
+    legend.spacing.x = grid::unit(2,"mm"),
+    legend.margin = margin(0,0,0,0),
+    legend.box.margin = margin(0,0,0,0)
+  ) +
+  guides(fill = guide_legend(nrow = 1,byrow = TRUE))
+
+# ============================================================
+# 10. 横向组合两个面板
+# ============================================================
+final_plot <- (p_a | p_b) +
+  plot_layout(
+    widths = c(0.85,1.15),
+    guides = "keep"
+  )
+
+# ============================================================
+# 11. 仅输出TIFF，600 dpi，LZW无损压缩
+# ============================================================
+ggsave(
+  filename = file.path(output_dir,"Extended_Data_Fig1.tiff"),
+  plot = final_plot,
+  width = 183,
+  height = 85,
+  units = "mm",
+  dpi = 600,
+  device = "tiff",
+  compression = "lzw",
+  bg = "white"
+)
+print(final_plot)

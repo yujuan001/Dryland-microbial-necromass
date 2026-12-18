@@ -1,0 +1,407 @@
+
+# ============================================================
+# Five independent square plots | Equal dimensions | 600 dpi
+# ============================================================
+
+# 1. 加载 R 包
+library(ggplot2)
+library(dplyr)
+library(grid)
+library(cowplot)
+
+windowsFonts(Times=windowsFont("Times New Roman"))
+
+# 2. 读取数据
+data <- read.delim(
+  "clipboard",
+  header=TRUE,
+  sep="\t",
+  stringsAsFactors=FALSE,
+  check.names=FALSE
+)
+
+names(data) <- gsub("\u00A0","",names(data))
+names(data) <- trimws(names(data))
+names(data) <- make.names(names(data),unique=TRUE)
+
+# 3. 数据整理
+vars <- c("AI","SWC","SOC","MNC","FNC","BNC")
+stopifnot(all(c("Plot",vars) %in% names(data)))
+
+data <- data %>%
+  mutate(
+    Plot=trimws(as.character(Plot)),
+    across(
+      all_of(vars),
+      ~suppressWarnings(as.numeric(as.character(.x)))
+    )
+  ) %>%
+  filter(!is.na(Plot),Plot!="")
+
+# 4. 按 Plot 计算均值
+safe_mean <- function(x){
+  if(all(is.na(x))) NA_real_
+  else mean(x,na.rm=TRUE)
+}
+
+data_mean <- data %>%
+  group_by(Plot) %>%
+  summarise(
+    across(all_of(vars),safe_mean),
+    .groups="drop"
+  )
+
+cat("独立 Plot 数：",nrow(data_mean),"\n")
+
+# 5. 计算残体碳比例
+data_mean <- data_mean %>%
+  mutate(
+    MNC_SOC=ifelse(SOC>0,MNC/(SOC*1000),NA_real_),
+    FNC_BNC=ifelse(BNC>0,FNC/BNC,NA_real_)
+  )
+
+# 6. 检查 MNC/SOC 异常值
+excluded_MNC_SOC <- data_mean %>%
+  filter(is.finite(MNC_SOC),MNC_SOC>1) %>%
+  select(Plot,AI,SOC,MNC,MNC_SOC)
+
+cat(
+  "MNC/SOC > 1 的样点数量：",
+  nrow(excluded_MNC_SOC),"\n"
+)
+
+if(nrow(excluded_MNC_SOC)>0){
+  print(excluded_MNC_SOC)
+}
+
+data_mean <- data_mean %>%
+  mutate(
+    MNC_SOC=ifelse(MNC_SOC>1,NA_real_,MNC_SOC)
+  )
+
+# 7. 残体碳单位转换 μg/g → mg/g
+data_mean <- data_mean %>%
+  mutate(
+    MNC_mg=MNC/1000,
+    FNC_mg=FNC/1000,
+    BNC_mg=BNC/1000
+  )
+
+cat("残体碳单位转换完成：mg/g\n")
+
+# 8. 统一颜色与主题
+
+# 与前一张图一致的绿色
+green <- "#28936F"
+
+# 所有字体缩小 1/3
+axis_number_size <- 18
+axis_title_size  <- 20.7
+stat_text_size   <- 6.3
+
+theme_pub <- theme_bw(
+  base_size=16,
+  base_family="Times New Roman"
+) +
+  theme(
+    text=element_text(
+      family="Times New Roman",
+      color="black"
+    ),
+
+    panel.grid=element_blank(),
+
+    panel.border=element_rect(
+      color="black",
+      fill=NA,
+      linewidth=0.9
+    ),
+
+    axis.line=element_blank(),
+
+    axis.ticks=element_line(
+      color="black",
+      linewidth=0.7
+    ),
+
+    axis.ticks.length=unit(0.16,"cm"),
+
+    axis.text=element_text(
+      size=axis_number_size,
+      color="black",
+      family="Times New Roman"
+    ),
+
+    axis.title=element_text(
+      size=axis_title_size,
+      color="black",
+      family="Times New Roman"
+    ),
+
+    axis.title.x=element_text(
+      family="Times New Roman",
+      margin=margin(t=9)
+    ),
+
+    axis.title.y=element_text(
+      family="Times New Roman",
+      margin=margin(r=9)
+    ),
+
+    plot.margin=margin(12,12,12,12),
+
+    aspect.ratio=1
+  )
+
+# 9. 统一线性回归绘图函数
+make_reg_plot <- function(dat,yvar,ylab){
+
+  d <- dat %>%
+    select(Plot,AI,all_of(yvar)) %>%
+    filter(
+      is.finite(AI),
+      is.finite(.data[[yvar]])
+    )
+
+  if(nrow(d)<3 || n_distinct(d$AI)<2){
+    stop(
+      paste(yvar,"有效样本数不足或 AI 变化不足")
+    )
+  }
+
+  # 线性回归
+  model <- lm(
+    as.formula(paste(yvar,"~ AI")),
+    data=d
+  )
+
+  sm <- summary(model)
+
+  r2 <- sm$r.squared
+  p <- coef(sm)[2,4]
+
+  line_type <- ifelse(p>0.05,"dashed","solid")
+
+  # X 轴范围
+  x_min <- min(d$AI)
+  x_max <- max(d$AI)
+  x_range <- x_max-x_min
+
+  # 预测值及 95% 置信区间
+  newdata <- data.frame(
+    AI=seq(x_min,x_max,length.out=300)
+  )
+
+  pred <- predict(
+    model,
+    newdata=newdata,
+    interval="confidence",
+    level=0.95
+  )
+
+  pred_df <- data.frame(
+    AI=newdata$AI,
+    fit=pred[,"fit"],
+    lower=pred[,"lwr"],
+    upper=pred[,"upr"]
+  )
+
+  # R² 和 P 值放在同一行
+  label_text <- paste0(
+    "R² = ",sprintf("%.3f",r2),
+    ", P ",
+    ifelse(
+      p<0.001,
+      "< 0.001",
+      paste0("= ",sprintf("%.3f",p))
+    )
+  )
+
+  # Y 轴范围
+  y_min0 <- min(
+    c(d[[yvar]],pred_df$lower),
+    na.rm=TRUE
+  )
+
+  y_max0 <- max(
+    c(d[[yvar]],pred_df$upper),
+    na.rm=TRUE
+  )
+
+  y_span <- y_max0-y_min0
+
+  if(!is.finite(y_span)||y_span==0){
+    y_span <- 1
+  }
+
+  y_lower <- y_min0-0.08*y_span
+  y_upper <- y_max0+0.35*y_span
+  y_range <- y_upper-y_lower
+
+  # 绘图
+  P <- ggplot(
+    d,
+    aes(x=AI,y=.data[[yvar]])
+  ) +
+
+    # 95% 置信区间
+    geom_ribbon(
+      data=pred_df,
+      aes(
+        x=AI,
+        ymin=lower,
+        ymax=upper
+      ),
+      inherit.aes=FALSE,
+      fill=green,
+      alpha=0.10
+    ) +
+
+    # 散点
+    geom_point(
+      color=green,
+      size=3.5,
+      alpha=0.40
+    ) +
+
+    # 回归线
+    geom_line(
+      data=pred_df,
+      aes(x=AI,y=fit),
+      inherit.aes=FALSE,
+      color=green,
+      linewidth=1.3,
+      linetype=line_type
+    ) +
+
+    # R² 和 P 值：统一黑色
+    annotate(
+      "text",
+      x=x_min+0.035*x_range,
+      y=y_upper-0.035*y_range,
+      label=label_text,
+      hjust=0,
+      vjust=1,
+      size=stat_text_size,
+      lineheight=1.1,
+      color="black",
+      family="Times New Roman"
+    ) +
+
+    # X 轴
+    scale_x_continuous(
+      breaks=pretty(c(x_min,x_max),n=4),
+      expand=expansion(mult=c(0.035,0.035))
+    ) +
+
+    # Y 轴
+    scale_y_continuous(
+      breaks=pretty(c(y_lower,y_upper),n=4),
+      expand=c(0,0)
+    ) +
+
+    coord_cartesian(
+      ylim=c(y_lower,y_upper)
+    ) +
+
+    # 横坐标名称
+    labs(
+      x="Aridity Index (AI)",
+      y=ylab
+    ) +
+
+    theme_pub
+
+  # 输出统计结果
+  cat(
+    "\n指标：",yvar,
+    "\nN =",nrow(d),
+    "\nR² =",round(r2,3),
+    "\nP =",signif(p,4),
+    "\n拟合线：",line_type,"\n"
+  )
+
+  return(P)
+}
+
+# 10. 生成五张独立统计图
+
+P1 <- make_reg_plot(
+  data_mean,
+  "MNC_mg",
+  "MNC (mg g⁻¹)"
+)
+
+P2 <- make_reg_plot(
+  data_mean,
+  "FNC_mg",
+  "FNC (mg g⁻¹)"
+)
+
+P3 <- make_reg_plot(
+  data_mean,
+  "BNC_mg",
+  "BNC (mg g⁻¹)"
+)
+
+P4 <- make_reg_plot(
+  data_mean,
+  "MNC_SOC",
+  "MNC/SOC"
+)
+
+P5 <- make_reg_plot(
+  data_mean,
+  "FNC_BNC",
+  "FNC/BNC"
+)
+
+# 11. 统一五张图的内部绘图区
+aligned_plots <- align_plots(
+  P1,P2,P3,P4,P5,
+  align="hv",
+  axis="tblr",
+  greedy=FALSE
+)
+
+# 12. 分别保存五张图
+plot_names <- c(
+  "Fig_MNC.tiff",
+  "Fig_FNC.tiff",
+  "Fig_BNC.tiff",
+  "Fig_MNC_SOC.tiff",
+  "Fig_FNC_BNC.tiff"
+)
+
+for(i in seq_along(aligned_plots)){
+
+  ggsave(
+    filename=plot_names[i],
+    plot=aligned_plots[[i]],
+    width=5,
+    height=5,
+    units="in",
+    dpi=600,
+    device="tiff",
+    compression="lzw",
+    bg="white"
+  )
+}
+
+# 13. 输出完成信息
+cat("\n====================================\n")
+cat("五张独立图片全部保存完成！\n")
+cat("图片尺寸：5 × 5 inches\n")
+cat("分辨率：600 dpi\n")
+cat("格式：TIFF\n")
+cat("内部绘图区：统一对齐\n")
+cat("主色：#28936F\n")
+cat("散点透明度：0.40\n")
+cat("统计标注颜色：Black\n")
+cat("字体：Times New Roman\n")
+cat("字体大小：原始设置缩小 1/3\n")
+cat("横坐标：Aridity Index (AI)\n")
+cat("统计标注：R² 和 P 值同行\n")
+cat("输出文件：\n")
+cat(paste(plot_names,collapse="\n"),"\n")
+cat("====================================\n")

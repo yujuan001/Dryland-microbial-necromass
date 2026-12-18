@@ -1,0 +1,430 @@
+
+# ============================================================
+# Extended Data Fig.3 | AI responses, Spearman correlation, VIF
+# Times New Roman | 600 dpi TIFF
+# ============================================================
+library(ggplot2)
+library(patchwork)
+library(grid)
+library(scales)
+windowsFonts(Times=windowsFont("Times New Roman"))
+
+# 1. 读取剪切板数据
+dat_in <- read.delim("clipboard",header=TRUE,sep="\t",
+  check.names=FALSE,stringsAsFactors=FALSE,
+  na.strings=c("NA","","NaN","NULL"))
+names(dat_in) <- trimws(gsub("\u00A0","",names(dat_in)))
+if("PDC_22.5%" %in% names(dat_in))
+  names(dat_in)[names(dat_in)=="PDC_22.5%"] <- "PDC"
+
+# 2. 定义变量及分类颜色
+groups <- list(
+  "Climate"=c("MAT","MAP"),
+  "Soil properties"=c("DIN","DOC","DIP","pH","SWC","PDC"),
+  "Plant biomass"=c("AGB","BGB"),
+  "Life-history strategies"=c("Y_index","A_index","S_index"),
+  "Microbial traits"=c("CUE","MBC")
+)
+
+cols <- c(
+  "Climate"="#4383B9",
+  "Soil properties"="#E6A12B",
+  "Plant biomass"="#459A73",
+  "Life-history strategies"="#AA789E",
+  "Microbial traits"="#80A7B2"
+)
+
+# b、c面板：保留全部15个解释变量
+predictors <- unlist(groups,use.names=FALSE)
+
+# a面板：删除SWC，仅保留8个变量
+ai_vars <- c("MAT","MAP","DIN","DOC","DIP",
+             "pH","PDC","MBC")
+
+num_vars <- c("AI",predictors)
+missing <- setdiff(c("Plot",num_vars),names(dat_in))
+if(length(missing)>0)
+  stop("缺少数据列：",paste(missing,collapse=", "))
+
+group_df <- data.frame(
+  Variable=predictors,
+  Group=rep(names(groups),lengths(groups)),
+  stringsAsFactors=FALSE
+)
+
+var_labels <- c(
+  Y_index="Y-strategy",
+  A_index="A-strategy",
+  S_index="S-strategy"
+)
+
+get_label <- function(x){
+  out <- as.character(x)
+  id <- out %in% names(var_labels)
+  out[id] <- unname(var_labels[out[id]])
+  out
+}
+
+# 3. 数值转换及Plot均值
+for(v in num_vars){
+  dat_in[[v]] <- suppressWarnings(
+    as.numeric(as.character(dat_in[[v]])))
+  dat_in[[v]][!is.finite(dat_in[[v]])] <- NA_real_
+}
+
+dat_in$Plot <- trimws(as.character(dat_in$Plot))
+dat_in <- dat_in[!is.na(dat_in$Plot)&dat_in$Plot!="",]
+
+# 相同Plot编号的所有有效记录取平均值
+# 不限制每个Plot的原始记录数量
+data_mean <- aggregate(
+  dat_in[,num_vars,drop=FALSE],
+  by=list(Plot=dat_in$Plot),
+  FUN=function(x) if(all(is.na(x))) NA_real_ else mean(x,na.rm=TRUE)
+)
+
+if(nrow(data_mean)<3) stop("Plot有效样本数量不足")
+cat("原始记录数量：",nrow(dat_in),"\n")
+cat("Plot数量：",nrow(data_mean),"\n")
+
+# 4. 统一绘图主题
+font_family <- "Times New Roman"
+
+# 所有字体放大约20%
+theme_pub <- theme_classic(
+  base_family=font_family,base_size=12)+
+  theme(
+    text=element_text(family=font_family,colour="black"),
+    axis.text=element_text(size=11,colour="black"),
+    axis.title=element_text(size=12,colour="black"),
+    axis.line=element_line(linewidth=0.45,colour="black"),
+    axis.ticks=element_line(linewidth=0.4,colour="black"),
+    axis.ticks.length=unit(1.0,"mm"),
+    axis.title.x=element_text(margin=margin(t=3)),
+    plot.title=element_text(size=13,hjust=0.5,
+      face="plain",margin=margin(b=5)),
+    plot.tag=element_text(size=15,face="bold"),
+    plot.tag.position="topleft",
+    plot.margin=margin(3,3,3,3),
+    panel.grid=element_blank(),
+    panel.background=element_rect(fill="white",colour=NA),
+    plot.background=element_rect(fill="white",colour=NA)
+  )
+
+# ============================================================
+# Panel a | Standardized effects of AI
+# 删除SWC，仅分析8个变量
+# ============================================================
+effect_list <- lapply(ai_vars,function(v){
+  d <- data_mean[,c("AI",v),drop=FALSE]
+  d <- d[complete.cases(d),,drop=FALSE]
+  if(nrow(d)<3||sd(d$AI)==0||sd(d[[v]])==0)
+    stop(paste(v,"有效样本不足或无变异"))
+  d$AI_z <- as.numeric(scale(d$AI))
+  d$Y_z <- as.numeric(scale(d[[v]]))
+  fit <- lm(Y_z~AI_z,data=d)
+  ci <- confint(fit,"AI_z",level=0.95)
+  data.frame(
+    Variable=v,
+    Beta=unname(coef(fit)["AI_z"]),
+    Lower=ci[1,1],
+    Upper=ci[1,2],
+    P=summary(fit)$coefficients["AI_z",4],
+    R2=summary(fit)$r.squared,
+    N=nrow(d)
+  )
+})
+
+effect_df <- do.call(rbind,effect_list)
+effect_df$Group <- group_df$Group[
+  match(effect_df$Variable,group_df$Variable)]
+
+# a面板仅保留8个变量的排序
+effect_df$Variable <- factor(
+  effect_df$Variable,levels=rev(ai_vars))
+
+effect_df$Stars <- ifelse(effect_df$P<0.001,"***",
+  ifelse(effect_df$P<0.01,"**",
+  ifelse(effect_df$P<0.05,"*","")))
+
+effect_df$PointFill <- ifelse(
+  effect_df$P<0.05,cols[effect_df$Group],"white")
+
+effect_df$StarX <- effect_df$Upper+
+  diff(range(c(effect_df$Lower,effect_df$Upper)))*0.055
+
+xmin_a <- min(effect_df$Lower,0)-0.10
+xmax_a <- max(effect_df$StarX,0)+0.20
+
+p_a <- ggplot(effect_df,aes(x=Beta,y=Variable))+
+  geom_vline(xintercept=0,linetype="dashed",
+    colour="grey55",linewidth=0.45)+
+  geom_segment(aes(x=Lower,xend=Upper,yend=Variable,
+    colour=Group),linewidth=0.65)+
+  geom_point(aes(colour=Group,fill=PointFill),
+    shape=21,size=2.3,stroke=0.65)+
+  geom_text(aes(x=StarX,label=Stars),
+    hjust=0,family=font_family,size=3.3,colour="black")+
+  scale_colour_manual(values=cols)+
+  scale_fill_identity()+
+  scale_y_discrete(labels=get_label,
+    expand=expansion(add=0.5))+
+  scale_x_continuous(
+    limits=c(xmin_a,xmax_a),
+    breaks=pretty_breaks(n=4),
+    expand=c(0,0)
+  )+
+  coord_cartesian(clip="off")+
+  labs(x="Standardized effect",y=NULL,
+    title="Responses to AI",tag="a")+
+  theme_pub+
+  theme(
+    legend.position="none",
+    axis.line.y=element_blank(),
+    axis.ticks.y=element_blank(),
+    axis.text.y=element_text(size=11),
+    axis.title.x=element_text(margin=margin(t=3)),
+    plot.margin=margin(3,5,3,3)
+  )
+
+# ============================================================
+# Panel b | Spearman correlation
+# 保留全部15个解释变量，包括SWC
+# ============================================================
+cor_vars <- predictors
+cor_data <- data_mean[,cor_vars,drop=FALSE]
+cor_data <- cor_data[complete.cases(cor_data),,drop=FALSE]
+
+if(nrow(cor_data)<3||any(sapply(cor_data,sd)==0))
+  stop("Spearman分析样本不足或存在无变异变量")
+
+cor_mat <- cor(cor_data,method="spearman")
+
+cor_long <- expand.grid(
+  Row=cor_vars,Col=cor_vars,
+  stringsAsFactors=FALSE
+)
+
+cor_long$Ri <- match(cor_long$Row,cor_vars)
+cor_long$Ci <- match(cor_long$Col,cor_vars)
+
+cor_long$R <- cor_mat[
+  cbind(cor_long$Ri,cor_long$Ci)]
+
+cor_long <- cor_long[cor_long$Ri>=cor_long$Ci,]
+
+cor_long$Label <- ifelse(
+  cor_long$Ri==cor_long$Ci,
+  "1",sprintf("%.2f",cor_long$R))
+
+cor_long$Row <- factor(
+  cor_long$Row,levels=rev(cor_vars))
+
+cor_long$Col <- factor(
+  cor_long$Col,levels=cor_vars)
+
+p_b <- ggplot(cor_long,aes(x=Col,y=Row,fill=R))+
+  geom_tile(colour="white",linewidth=0.25)+
+  geom_text(aes(label=Label),family=font_family,
+    size=2,colour="black")+
+  scale_fill_gradient2(
+    low="#3980B9",
+    mid="#F4F1EC",
+    high="#F28E28",
+    midpoint=0,
+    limits=c(-1,1),
+    breaks=c(-1,-0.5,0,0.5,1),
+    name="Spearman's rho"
+  )+
+  scale_x_discrete(labels=get_label,
+    expand=expansion(add=0.5))+
+  scale_y_discrete(labels=get_label,
+    expand=expansion(add=0.5))+
+  coord_fixed(ratio=1)+
+  labs(x=NULL,y=NULL,
+    title="Spearman correlation",tag="b")+
+  theme_pub+
+  theme(
+    axis.line=element_line(linewidth=0.4),
+    axis.ticks=element_blank(),
+    axis.text.x=element_text(
+      angle=45,hjust=1,vjust=1,size=9.5
+    ),
+    axis.text.y=element_text(size=10),
+    legend.title=element_text(size=10),
+    legend.text=element_text(size=9),
+    legend.background=element_rect(fill="white",colour=NA),
+    legend.margin=margin(0,0,0,0),
+    legend.box.margin=margin(0,0,0,0),
+    plot.margin=margin(3,3,3,3)
+  )+
+  guides(fill=guide_colourbar(
+    title.position="top",
+    title.hjust=0.5,
+    barheight=unit(24,"mm"),
+    barwidth=unit(3,"mm"),
+    frame.colour="black",
+    frame.linewidth=0.3,
+    ticks.colour="black"
+  ))
+
+# 色标保留在热图右上方
+if(packageVersion("ggplot2")>="3.5.0"){
+  p_b <- p_b+
+    theme(
+      legend.position="inside",
+      legend.position.inside=c(0.80,0.80),
+      legend.justification=c(0.5,0.5)
+    )
+}else{
+  p_b <- p_b+
+    theme(
+      legend.position=c(0.80,0.80),
+      legend.justification=c(0.5,0.5)
+    )
+}
+
+# ============================================================
+# Panel c | Variance Inflation Factor
+# 保留全部15个解释变量，包括SWC
+# 不自动删除变量
+# ============================================================
+vif_data <- data_mean[,predictors,drop=FALSE]
+vif_data <- vif_data[complete.cases(vif_data),,drop=FALSE]
+
+if(nrow(vif_data)<=length(predictors))
+  stop("VIF完整样本数量不足")
+
+if(any(sapply(vif_data,sd)==0))
+  stop("VIF存在无变异变量")
+
+vif_list <- lapply(predictors,function(v){
+  others <- setdiff(predictors,v)
+  fit <- lm(reformulate(others,response=v),data=vif_data)
+  r2 <- summary(fit)$r.squared
+  value <- if(1-r2<1e-12) Inf else 1/(1-r2)
+  data.frame(Variable=v,VIF=value)
+})
+
+vif_df <- do.call(rbind,vif_list)
+
+vif_df$Group <- group_df$Group[
+  match(vif_df$Variable,group_df$Variable)]
+
+if(any(!is.finite(vif_df$VIF)))
+  stop("存在完全共线性，VIF为Inf")
+
+# 按类别排序，类别内部VIF降序
+vif_df$Group <- factor(
+  vif_df$Group,levels=names(groups))
+
+vif_df <- vif_df[order(vif_df$Group,-vif_df$VIF),]
+
+vif_df$Variable <- factor(
+  vif_df$Variable,
+  levels=rev(as.character(vif_df$Variable)))
+
+vif_df$Label <- sprintf("%.2f",vif_df$VIF)
+xmax_c <- max(5,max(vif_df$VIF))*1.24
+
+p_c <- ggplot(vif_df,aes(x=VIF,y=Variable,fill=Group))+
+  geom_vline(xintercept=5,linetype="dashed",
+    colour="#E58B25",linewidth=0.55)+
+  geom_col(width=0.68)+
+  geom_text(aes(label=Label),
+    hjust=-0.18,family=font_family,
+    size=3.0,colour="black")+
+  scale_fill_manual(values=cols)+
+  scale_y_discrete(labels=get_label,
+    expand=expansion(add=0.5))+
+  scale_x_continuous(
+    limits=c(0,xmax_c),
+    breaks=pretty_breaks(n=5),
+    expand=c(0,0)
+  )+
+  coord_cartesian(clip="off")+
+  labs(x="VIF",y=NULL,
+    title="Collinearity (VIF)",tag="c")+
+  theme_pub+
+  theme(
+    legend.position="none",
+    axis.ticks.y=element_blank(),
+    axis.text.y=element_text(size=11),
+    axis.title.x=element_text(margin=margin(t=3)),
+    plot.margin=margin(3,6,3,3)
+  )
+
+# ============================================================
+# 5. 三面板组合
+# ============================================================
+if(!"free" %in% getNamespaceExports("patchwork"))
+  stop("请先更新patchwork：install.packages('patchwork')")
+
+final_plot <- (
+  patchwork::free(p_a,type="label",side="b") |
+  p_b |
+  patchwork::free(p_c,type="label",side="b")
+)+
+  plot_layout(widths=c(1.00,-1,1.05),guides="keep")&
+  theme(plot.background=element_rect(fill="white",colour=NA))
+
+# ============================================================
+# 6. 获取Windows真实桌面路径
+# ============================================================
+output_dir <- trimws(system(
+  'powershell -NoProfile -Command "[Environment]::GetFolderPath(\'Desktop\')"',
+  intern=TRUE))
+
+if(length(output_dir)!=1||!dir.exists(output_dir))
+  stop("无法识别桌面路径")
+
+output_file <- file.path(
+  output_dir,"Extended_Data_Fig3.tiff")
+
+# ============================================================
+# 7. 输出TIFF
+# ============================================================
+ggsave(
+  filename=output_file,
+  plot=final_plot,
+  width=280,
+  height=95,
+  units="mm",
+  dpi=600,
+  device="tiff",
+  compression="lzw",
+  bg="white"
+)
+
+if(!file.exists(output_file)) stop("图片保存失败")
+print(final_plot)
+
+# ============================================================
+# 8. 输出统计结果
+# ============================================================
+cat("\n========== AI标准化效应 ==========\n")
+print(effect_df[,c(
+  "Variable","Beta","Lower","Upper","P","R2","N")])
+
+cat("\n========== Spearman相关系数 ==========\n")
+print(round(cor_mat,2))
+cat("Spearman样本量：",nrow(cor_data),"\n")
+
+cat("\n========== VIF检验 ==========\n")
+print(vif_df[,c("Variable","Group","VIF")])
+cat("VIF样本量：",nrow(vif_data),"\n")
+
+cat("\n====================================\n")
+cat("Extended Data Fig.3保存成功！\n")
+cat("a面板变量数量：",length(ai_vars),"\n")
+cat("a面板已删除SWC。\n")
+cat("b面板变量数量：",length(cor_vars),"\n")
+cat("c面板变量数量：",length(predictors),"\n")
+cat("图片尺寸：280 × 95 mm\n")
+cat("分辨率：600 dpi\n")
+cat("输出路径：",output_file,"\n")
+cat("所有统计分析均基于Plot水平平均值。\n")
+cat("未根据VIF自动删除任何解释变量。\n")
+cat("====================================\n")
+
+shell.exec(output_dir)

@@ -1,0 +1,621 @@
+# ============================================================
+# Fig.5 | Random Forest + Variance Decomposition
+# Top: Random Forest | Bottom: LMG + Standardized coefficients
+# Order: MNC | FNC | BNC
+# SWC excluded | Times New Roman | 600 dpi
+# ============================================================
+
+# 1. 加载R包
+pkgs <- c("dplyr","tidyr","ggplot2","ranger","patchwork","relaimpo","sysfonts","showtext")
+for(p in pkgs){
+  if(!requireNamespace(p,quietly=TRUE)) install.packages(p)
+  suppressPackageStartupMessages(library(p,character.only=TRUE))
+}
+set.seed(123)
+
+# 2. Times New Roman字体
+font_family <- "Times New Roman"
+font_files <- c(
+  regular="C:/Windows/Fonts/times.ttf",
+  bold="C:/Windows/Fonts/timesbd.ttf",
+  italic="C:/Windows/Fonts/timesi.ttf",
+  bolditalic="C:/Windows/Fonts/timesbi.ttf"
+)
+if(!all(file.exists(font_files))) stop("未找到Times New Roman字体文件。")
+sysfonts::font_add(
+  family=font_family,
+  regular=font_files["regular"],
+  bold=font_files["bold"],
+  italic=font_files["italic"],
+  bolditalic=font_files["bolditalic"]
+)
+showtext::showtext_auto(enable=TRUE)
+showtext::showtext_opts(dpi=600)
+
+# 3. 输出路径
+output_dir <- file.path(Sys.getenv("USERPROFILE"),"Desktop")
+output_file <- file.path(output_dir,"Fig5_RF_Variance_Final.tiff")
+
+# 4. 读取剪贴板数据
+data <- read.delim(
+  "clipboard",
+  header=TRUE,
+  sep="\t",
+  check.names=FALSE,
+  stringsAsFactors=FALSE,
+  na.strings=c("NA","","NaN","NULL")
+)
+names(data) <- trimws(gsub("\u00A0","",names(data)))
+raw_data <- data
+
+cat("原始数据行数：",nrow(raw_data),"\n")
+cat("原始数据列数：",ncol(raw_data),"\n")
+print(names(raw_data))
+
+# 5. 响应变量和预测变量
+response_vars <- c("MNC","FNC","BNC")
+raw_predictors <- c(
+  "MAT","MAP",
+  "DIN","DOC","DIP","pH","PDC_22.5%",
+  "AGB","BGB",
+  "Y_index","A_index","S_index",
+  "CUE","MBC"
+)
+numeric_vars <- c(response_vars,raw_predictors)
+missing_cols <- setdiff(c("Plot",numeric_vars),names(raw_data))
+if(length(missing_cols)>0){
+  stop("缺少数据列：",paste(missing_cols,collapse=", "))
+}
+
+# 6. 按Plot计算均值
+mean_safe <- function(x){
+  if(all(is.na(x))) return(NA_real_)
+  mean(x,na.rm=TRUE)
+}
+plot_data <- raw_data %>%
+  mutate(
+    Plot=trimws(as.character(Plot)),
+    across(all_of(numeric_vars),~suppressWarnings(as.numeric(as.character(.x))))
+  ) %>%
+  filter(!is.na(Plot),Plot!="") %>%
+  mutate(
+    across(all_of(numeric_vars),~replace(.x,!is.finite(.x),NA_real_))
+  ) %>%
+  group_by(Plot) %>%
+  summarise(
+    across(all_of(numeric_vars),mean_safe),
+    .groups="drop"
+  )
+
+# 7. 共同完整样本
+rf_data <- plot_data %>%
+  drop_na(all_of(numeric_vars)) %>%
+  rename(PDC=`PDC_22.5%`)
+
+predictor_vars <- c(
+  "MAT","MAP",
+  "DIN","DOC","DIP","pH","PDC",
+  "AGB","BGB",
+  "Y_index","A_index","S_index",
+  "CUE","MBC"
+)
+
+cat("独立Plot数量：",nrow(plot_data),"\n")
+cat("共同完整样本量：",nrow(rf_data),"\n")
+cat("预测变量数量：",length(predictor_vars),"\n")
+if(nrow(rf_data)<20) stop("完整样本数量不足20。")
+
+# 8. 删除零方差变量
+zero_var <- predictor_vars[
+  vapply(rf_data[predictor_vars],function(x) length(unique(x))<=1,logical(1))
+]
+if(length(zero_var)>0){
+  message("删除零方差变量：",paste(zero_var,collapse=", "))
+  predictor_vars <- setdiff(predictor_vars,zero_var)
+}
+if(nrow(rf_data)<=length(predictor_vars)+2){
+  stop("样本量不足以支持当前模型。")
+}
+
+# 9. 变量分组和配色
+group_levels <- c(
+  "Climate",
+  "Soil properties",
+  "Plant biomass",
+  "Life-history strategies",
+  "Microbial traits"
+)
+group_colors <- c(
+  "Climate"="#548CCB",
+  "Soil properties"="#E5AA42",
+  "Plant biomass"="#50AD80",
+  "Life-history strategies"="#BD78A5",
+  "Microbial traits"="#75BDBD"
+)
+
+variable_groups <- data.frame(
+  Variable=c(
+    "MAT","MAP",
+    "DIN","DOC","DIP","pH","PDC",
+    "AGB","BGB",
+    "Y_index","A_index","S_index",
+    "CUE","MBC"
+  ),
+  Group=c(
+    rep("Climate",2),
+    rep("Soil properties",5),
+    rep("Plant biomass",2),
+    rep("Life-history strategies",3),
+    rep("Microbial traits",2)
+  ),
+  stringsAsFactors=FALSE
+) %>%
+  filter(Variable %in% predictor_vars)
+
+if(anyNA(match(predictor_vars,variable_groups$Variable))){
+  stop("存在未匹配的变量分组。")
+}
+
+label_map <- c(
+  Y_index="Y-strategy",
+  A_index="A-strategy",
+  S_index="S-strategy"
+)
+to_label <- function(x){
+  ifelse(x %in% names(label_map),unname(label_map[x]),x)
+}
+fmt_p <- function(p){
+  if(p<0.001) "< 0.001" else paste0("= ",sprintf("%.3f",p))
+}
+get_stars <- function(p){
+  ifelse(p<0.001,"***",ifelse(p<0.01,"**",ifelse(p<0.05,"*","")))
+}
+
+# ============================================================
+# 10. RANDOM FOREST
+# ============================================================
+run_rf <- function(response){
+  model_data <- rf_data[,c(response,predictor_vars),drop=FALSE]
+  rf_model <- ranger(
+    formula=reformulate(predictor_vars,response=response),
+    data=model_data,
+    num.trees=2000,
+    mtry=max(1,floor(sqrt(length(predictor_vars)))),
+    min.node.size=5,
+    importance="permutation",
+    seed=123,
+    num.threads=1
+  )
+  imp_raw <- rf_model$variable.importance
+  imp <- data.frame(
+    Variable=names(imp_raw),
+    Raw_importance=as.numeric(imp_raw)
+  ) %>%
+    mutate(Positive_importance=pmax(Raw_importance,0))
+  imp_sum <- sum(imp$Positive_importance)
+  if(!is.finite(imp_sum)||imp_sum<=0){
+    stop(response,": 随机森林重要性无法归一化。")
+  }
+  imp <- imp %>%
+    mutate(
+      Relative_importance=Positive_importance/imp_sum*100
+    ) %>%
+    left_join(variable_groups,by="Variable") %>%
+    mutate(
+      Group=factor(Group,levels=group_levels),
+      Label=to_label(Variable)
+    )
+  list(
+    model=rf_model,
+    importance=imp,
+    R2=rf_model$r.squared
+  )
+}
+
+resp_order <- c("MNC","FNC","BNC")
+rf_results <- setNames(lapply(resp_order,run_rf),resp_order)
+
+all_importance <- bind_rows(lapply(rf_results,function(x)x$importance))
+rf_axis_max <- max(10,ceiling(max(all_importance$Relative_importance,na.rm=TRUE)/10)*10)
+
+# 11. 随机森林主题（字体略放大）
+theme_rf <- theme_classic(base_size=9.5,base_family=font_family)+
+  theme(
+    text=element_text(family=font_family,colour="black"),
+    plot.title=element_blank(),
+    plot.subtitle=element_text(size=10.5,hjust=0.5,margin=margin(b=5)),
+    axis.title.x=element_text(size=11,margin=margin(t=4)),
+    axis.title.y=element_blank(),
+    axis.text.x=element_text(size=9.5),
+    axis.text.y=element_text(size=10),
+    axis.line=element_line(linewidth=0.5,colour="black"),
+    axis.ticks=element_line(linewidth=0.5,colour="black"),
+    axis.ticks.length=grid::unit(1.3,"mm"),
+    plot.margin=margin(4,5,4,5),
+    legend.position="bottom",
+    legend.direction="horizontal",
+    legend.title=element_blank(),
+    legend.text=element_text(size=9,family=font_family),
+    legend.key.size=grid::unit(3,"mm"),
+    legend.spacing.x=grid::unit(2,"mm"),
+    legend.margin=margin(0,0,0,0)
+  )
+
+plot_rf <- function(result){
+  df <- result$importance %>%
+    arrange(Relative_importance) %>%
+    mutate(Label=factor(Label,levels=Label))
+  ggplot(df,aes(x=Relative_importance,y=Label,fill=Group))+
+    geom_col(width=0.72,colour=NA)+
+    scale_fill_manual(values=group_colors,breaks=group_levels,drop=FALSE)+
+    scale_x_continuous(
+      limits=c(0,rf_axis_max),
+      breaks=seq(0,rf_axis_max,by=10),
+      expand=expansion(mult=c(0,0.02))
+    )+
+    scale_y_discrete(expand=expansion(add=c(0.45,0.45)))+
+    labs(
+      subtitle=sprintf("OOB R² = %.3f",result$R2),
+      x="Relative importance (%)",
+      y=NULL,
+      fill=NULL
+    )+
+    guides(fill=guide_legend(nrow=1,byrow=TRUE))+
+    theme_rf
+}
+
+P1 <- plot_rf(rf_results$MNC)
+P2 <- plot_rf(rf_results$FNC)
+P3 <- plot_rf(rf_results$BNC)
+
+# ============================================================
+# 12. VARIANCE DECOMPOSITION
+# ============================================================
+run_variance <- function(response){
+  fml <- reformulate(predictor_vars,response=response)
+  lm_raw <- lm(fml,data=rf_data)
+  if(anyNA(coef(lm_raw))){
+    stop(response,": 多元线性模型存在完全共线性。")
+  }
+
+  lmg <- relaimpo::calc.relimp(lm_raw,type="lmg",rela=FALSE)$lmg
+  if(any(!is.finite(lmg))){
+    stop(response,": LMG结果包含非有限值。")
+  }
+
+  lmg_df <- data.frame(
+    Variable=names(lmg),
+    Contribution=as.numeric(lmg)
+  ) %>%
+    left_join(variable_groups,by="Variable")
+
+  if(anyNA(lmg_df$Group)){
+    stop(response,": LMG变量类别匹配失败。")
+  }
+
+  group_contribution <- vapply(
+    group_levels,
+    function(g){
+      sum(lmg_df$Contribution[lmg_df$Group==g],na.rm=TRUE)
+    },
+    numeric(1)
+  )
+
+  total_contribution <- sum(group_contribution)
+  if(!is.finite(total_contribution)||total_contribution<=0){
+    stop(response,": LMG总贡献无效。")
+  }
+
+  group_df <- data.frame(
+    Group=group_levels,
+    Contribution=as.numeric(group_contribution),
+    stringsAsFactors=FALSE
+  ) %>%
+    mutate(
+      Percent=Contribution/total_contribution*100
+    )
+
+  # 仅修复最上方色块可能因浮点误差丢失的问题
+  cum_pct <- cumsum(group_df$Percent)
+  cum_pct <- pmin(cum_pct,100)
+  cum_pct[length(cum_pct)] <- 100
+  group_df$ymin <- c(0,head(cum_pct,-1))
+  group_df$ymax <- cum_pct
+  group_df$ymid <- (group_df$ymin+group_df$ymax)/2
+  group_df$PctLabel <- paste0(sprintf("%.1f",group_df$Percent),"%")
+
+  # 标准化回归
+  std_data <- as.data.frame(scale(rf_data[,c(response,predictor_vars),drop=FALSE]))
+  lm_std <- lm(fml,data=std_data)
+  sm <- summary(lm_std)
+  ci <- confint(lm_std,level=0.95)
+
+  if(anyNA(coef(lm_std))){
+    stop(response,": 标准化回归存在共线性。")
+  }
+
+  coef_df <- data.frame(
+    Variable=predictor_vars,
+    Estimate=coef(sm)[predictor_vars,"Estimate"],
+    Lower=ci[predictor_vars,1],
+    Upper=ci[predictor_vars,2],
+    P=coef(sm)[predictor_vars,"Pr(>|t|)"]
+  ) %>%
+    left_join(variable_groups,by="Variable") %>%
+    mutate(
+      Group=factor(Group,levels=group_levels),
+      Label=to_label(Variable),
+      LabelStars=paste0(Label,get_stars(P)),
+      PointFill=ifelse(P<0.05,as.character(Group),"NS")
+    )
+
+  fs <- sm$fstatistic
+  model_p <- pf(fs[1],fs[2],fs[3],lower.tail=FALSE)
+
+  cat("\n==========",response,"==========\n")
+  cat("Adjusted R²:",round(sm$adj.r.squared,3),"\n")
+  cat("Overall model P:",signif(model_p,4),"\n")
+  print(group_df[,c("Group","Contribution","Percent")])
+
+  list(
+    group=group_df,
+    coef=coef_df,
+    adjR2=sm$adj.r.squared,
+    model_p=model_p
+  )
+}
+
+var_results <- setNames(lapply(resp_order,run_variance),resp_order)
+
+# ============================================================
+# 13. 标准化系数统一坐标
+# ============================================================
+all_ci <- unlist(
+  lapply(var_results,function(x){
+    c(x$coef$Lower,x$coef$Upper,x$coef$Estimate)
+  })
+)
+
+coef_lim <- max(1.0,ceiling(max(abs(all_ci),na.rm=TRUE)*10)/10)
+coef_breaks <- pretty(c(-coef_lim,coef_lim),n=5)
+
+var_order <- c(
+  "MBC","CUE",
+  "S_index","A_index","Y_index",
+  "BGB","AGB",
+  "PDC","pH","DIP","DOC","DIN",
+  "MAP","MAT"
+)
+var_order <- var_order[var_order %in% predictor_vars]
+y_map <- setNames(seq(length(var_order),1),var_order)
+
+# ============================================================
+# 14. 左侧方差分解色柱
+# ============================================================
+theme_bar <- theme_classic(base_size=9.5,base_family=font_family)+
+  theme(
+    text=element_text(family=font_family,colour="black"),
+    axis.title.x=element_blank(),
+    axis.title.y=element_text(size=10,margin=margin(r=-14),colour="black"),
+    axis.text.x=element_blank(),
+    axis.text.y=element_text(size=9.5,margin=margin(r=1)),
+    axis.ticks.x=element_blank(),
+    axis.line.x=element_blank(),
+    axis.line.y=element_line(linewidth=0.5,colour="black"),
+    axis.ticks.y=element_line(linewidth=0.5,colour="black"),
+    axis.ticks.length=grid::unit(1.2,"mm"),
+    plot.margin=margin(4,0,4,2),
+    legend.position="none"
+  )
+
+plot_contribution <- function(result,show_y=FALSE){
+  df <- result$group
+  ggplot()+
+    geom_rect(
+      data=df,
+      aes(xmin=0.95,xmax=1.85,ymin=ymin,ymax=ymax,fill=Group),
+      colour="white",
+      linewidth=0.3
+    )+
+    geom_text(
+      data=df,
+      aes(x=1.40,y=ymid,label=PctLabel),
+      family=font_family,
+      size=2.7,
+      colour="black",
+      check_overlap=TRUE
+    )+
+    scale_fill_manual(values=group_colors,breaks=group_levels,drop=FALSE,guide="none")+
+    scale_y_continuous(
+      limits=c(0,100),
+      breaks=seq(0,100,25),
+      expand=c(0,0)
+    )+
+    scale_x_continuous(
+      limits=c(0.45,2.05),
+      breaks=NULL,
+      expand=c(0,0)
+    )+
+    labs(
+      x=NULL,
+      y=if(show_y)"Relative contribution (%)" else NULL
+    )+
+    theme_bar
+}
+
+# ============================================================
+# 15. 右侧标准化系数棒棒糖图
+# ============================================================
+theme_coef <- theme_classic(base_size=9.5,base_family=font_family)+
+  theme(
+    text=element_text(family=font_family,colour="black"),
+    axis.title.x=element_text(size=10.5,margin=margin(t=4)),
+    axis.title.y=element_blank(),
+    axis.text.x=element_text(size=9.2),
+    axis.text.y=element_blank(),
+    axis.ticks.y=element_blank(),
+    axis.line.x=element_line(linewidth=0.5,colour="black"),
+    axis.line.y=element_blank(),
+    axis.ticks.x=element_line(linewidth=0.5,colour="black"),
+    axis.ticks.length=grid::unit(1.2,"mm"),
+    plot.margin=margin(4,5,4,0),
+    legend.position="none"
+  )
+
+plot_coefficients <- function(result){
+  df <- result$coef
+  df$y <- unname(y_map[df$Variable])
+  if(anyNA(df$y)) stop("系数图变量顺序匹配失败。")
+
+  label_x <- coef_lim+0.10
+  x_right <- coef_lim+1.12
+
+  ggplot(df,aes(x=Estimate,y=y,colour=Group))+
+    geom_vline(
+      xintercept=0,
+      linetype="dashed",
+      linewidth=0.45,
+      colour="grey55"
+    )+
+    geom_segment(
+      aes(x=Lower,xend=Upper,yend=y),
+      linewidth=0.65
+    )+
+    geom_point(
+      aes(fill=PointFill),
+      shape=21,
+      size=1.8,
+      stroke=0.55
+    )+
+    geom_text(
+      aes(x=label_x,label=LabelStars),
+      hjust=0,
+      vjust=0.5,
+      family=font_family,
+      size=3.0,
+      colour="black"
+    )+
+    scale_colour_manual(values=group_colors,guide="none")+
+    scale_fill_manual(values=c(group_colors,NS="white"),guide="none")+
+    scale_x_continuous(
+      limits=c(-coef_lim,x_right),
+      breaks=coef_breaks,
+      expand=c(0,0)
+    )+
+    scale_y_continuous(
+      limits=c(0.5,length(var_order)+0.5),
+      breaks=NULL,
+      expand=c(0,0)
+    )+
+    coord_cartesian(clip="off")+
+    labs(
+      x="Standardized coefficients",
+      y=NULL
+    )+
+    theme_coef
+}
+
+# ============================================================
+# 16. 方差分解面板组合
+# ============================================================
+make_variance_panel <- function(result,show_y=FALSE){
+  p_bar <- plot_contribution(result,show_y)
+  p_coef <- plot_coefficients(result)
+
+  stat_label <- paste0(
+    "Adjusted R² = ",
+    sprintf("%.3f",result$adjR2),
+    ", P ",
+    fmt_p(result$model_p)
+  )
+
+  p_header <- ggplot()+
+    annotate(
+      "text",
+      x=0.01,
+      y=0.5,
+      label=stat_label,
+      hjust=0,
+      vjust=0.5,
+      family=font_family,
+      size=3.2,
+      colour="black"
+    )+
+    scale_x_continuous(limits=c(0,1),expand=c(0,0))+
+    scale_y_continuous(limits=c(0,1),expand=c(0,0))+
+    theme_void(base_family=font_family)+
+    theme(plot.margin=margin(0,0,0,0))
+
+  p_body <- p_bar+
+    plot_spacer()+
+    p_coef+
+    plot_layout(widths=c(0.88,0.02,1.65))
+
+  (p_header/p_body)+
+    plot_layout(heights=c(0.11,1))
+}
+
+P4 <- make_variance_panel(var_results$MNC,TRUE)
+P5 <- make_variance_panel(var_results$FNC,FALSE)
+P6 <- make_variance_panel(var_results$BNC,FALSE)
+
+# ============================================================
+# 17. 六面板组合
+# ============================================================
+top_row <- P1|P2|P3
+bottom_row <- P4|P5|P6
+
+final_plot <- (
+  top_row/
+  plot_spacer()/
+  bottom_row
+)+
+  plot_layout(
+    heights=c(1,0.055,0.94),
+    guides="collect"
+  )&
+  theme(
+    text=element_text(family=font_family,colour="black"),
+    legend.position="bottom",
+    legend.direction="horizontal",
+    legend.box="horizontal",
+    legend.title=element_blank(),
+    legend.text=element_text(family=font_family,size=9.2,colour="black"),
+    legend.key.size=grid::unit(3.2,"mm"),
+    legend.spacing.x=grid::unit(2,"mm"),
+    plot.background=element_rect(fill="white",colour=NA)
+  )
+
+print(final_plot)
+
+# ============================================================
+# 18. 保存图片
+# ============================================================
+ggsave(
+  filename=output_file,
+  plot=final_plot,
+  width=270,
+  height=175,
+  units="mm",
+  dpi=600,
+  device="tiff",
+  compression="lzw",
+  bg="white",
+  limitsize=FALSE
+)
+
+cat("\n====================================\n")
+cat("Figure 5 completed successfully!\n")
+cat("Raw data:",nrow(raw_data),"rows,",ncol(raw_data),"columns\n")
+cat("Independent Plots:",nrow(plot_data),"\n")
+cat("Complete samples:",nrow(rf_data),"\n")
+cat("Responses: MNC | FNC | BNC\n")
+cat("Predictors:",length(predictor_vars),"\n")
+cat("SWC excluded\n")
+cat("Top: Random Forest\n")
+cat("Bottom: LMG + Standardized coefficients\n")
+cat("LMG contribution: 100%\n")
+cat("Font: Times New Roman\n")
+cat("Resolution: 600 dpi\n")
+cat("Output:",output_file,"\n")
+cat("====================================\n")

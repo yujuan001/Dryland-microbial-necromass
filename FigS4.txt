@@ -1,0 +1,1552 @@
+
+# ============================================================
+# Extended Data Figure 6 | Nature-style five-panel figure
+# Times New Roman | 183 × 255 mm | 600 dpi TIFF
+# No panel letters | No individual panel titles
+# d/e strategy labels: 8 pt
+# ============================================================
+
+# 1. 加载R包
+packages <- c(
+  "readxl","ggplot2","dplyr","tidyr","stringr",
+  "cowplot","tidytext","RColorBrewer","scales",
+  "showtext","sysfonts"
+)
+
+missing_packages <- packages[
+  !vapply(packages,requireNamespace,logical(1),quietly=TRUE)
+]
+
+if(length(missing_packages)>0){
+  install.packages(missing_packages,dependencies=TRUE)
+}
+
+invisible(lapply(packages,library,character.only=TRUE))
+
+
+# 2. 注册Times New Roman字体
+FONT <- "Times New Roman"
+
+font_regular <- "C:/Windows/Fonts/times.ttf"
+font_bold <- "C:/Windows/Fonts/timesbd.ttf"
+font_italic <- "C:/Windows/Fonts/timesi.ttf"
+font_bolditalic <- "C:/Windows/Fonts/timesbi.ttf"
+
+font_files <- c(
+  font_regular,font_bold,font_italic,font_bolditalic
+)
+
+if(!all(file.exists(font_files))){
+  stop("未找到完整的Times New Roman字体文件")
+}
+
+sysfonts::font_add(
+  family=FONT,
+  regular=font_regular,
+  bold=font_bold,
+  italic=font_italic,
+  bolditalic=font_bolditalic
+)
+
+showtext::showtext_auto(TRUE)
+showtext::showtext_opts(dpi=600)
+
+
+# 3. Excel文件路径
+path_phylum <- "C:/Users/pc/Desktop/ED_Fig6_Phylum_Integrated_Data.xlsx"
+
+path_site <- "C:/Users/pc/Desktop/74个样点_YAS策略TPM与残体碳整合分析表.xlsx"
+
+path_ko <- "C:/Users/pc/Desktop/475个KO_YAS功能清单_两阶段审核版.xlsx"
+
+all_files <- c(path_phylum,path_site,path_ko)
+
+if(!all(file.exists(all_files))){
+  stop(
+    paste0(
+      "以下文件不存在：\n",
+      paste(all_files[!file.exists(all_files)],collapse="\n")
+    )
+  )
+}
+
+output_dir <- "C:/Users/pc/Desktop"
+
+output_file <- file.path(
+  output_dir,
+  "Extended_Data_Fig6_Nature_5panel.tiff"
+)
+
+
+# 4. 读取Excel数据
+ko_raw <- as.data.frame(
+  readxl::read_excel(path_ko,sheet="FigS6d")
+)
+
+phylum_summary_raw <- as.data.frame(
+  readxl::read_excel(path_phylum,sheet="A_策略组成汇总")
+)
+
+ai_raw <- as.data.frame(
+  readxl::read_excel(path_phylum,sheet="B_AI梯度分析_74Plot")
+)
+
+nec_raw <- as.data.frame(
+  readxl::read_excel(path_phylum,sheet="C_残体碳分析_73Plot")
+)
+
+site_raw <- as.data.frame(
+  readxl::read_excel(path_site,sheet="YAS_Necromass_74sites")
+)
+
+
+clean_names <- function(x){
+  names(x) <- trimws(gsub("\u00A0","",names(x)))
+  x
+}
+
+ko_raw <- clean_names(ko_raw)
+phylum_summary_raw <- clean_names(phylum_summary_raw)
+ai_raw <- clean_names(ai_raw)
+nec_raw <- clean_names(nec_raw)
+site_raw <- clean_names(site_raw)
+
+
+# 5. 检查数据字段
+check_columns <- function(dat,cols,dat_name){
+
+  missing <- setdiff(cols,names(dat))
+
+  if(length(missing)>0){
+    stop(
+      paste0(
+        dat_name,
+        "缺少字段：",
+        paste(missing,collapse=", ")
+      )
+    )
+  }
+}
+
+
+check_columns(
+  ko_raw,
+  c(
+    "YAS_strategy","Strategy_EN",
+    "Figure_function_category",
+    "Functional_category_EN",
+    "KO_count","Strategy_total_KO",
+    "Percentage_within_strategy"
+  ),
+  "KO汇总表"
+)
+
+check_columns(
+  phylum_summary_raw,
+  c(
+    "YAS_strategy","phylum",
+    "Mean_contribution_pct","SD","n_Plot"
+  ),
+  "菌门组成汇总表"
+)
+
+check_columns(
+  ai_raw,
+  c(
+    "Plot","AI","YAS_strategy","phylum",
+    "TPM","Strategy_total_TPM",
+    "Relative_contribution_pct"
+  ),
+  "AI梯度表"
+)
+
+check_columns(
+  nec_raw,
+  c(
+    "Plot","AI","YAS_strategy","phylum",
+    "TPM","Strategy_total_TPM",
+    "Relative_contribution_pct",
+    "FNC","BNC","MNC"
+  ),
+  "残体碳表"
+)
+
+check_columns(
+  site_raw,
+  c("Plot","AI","FNC","BNC","MNC"),
+  "74样点数据表"
+)
+
+
+# 6. 数据整理及颜色设置
+strategy_levels <- c("Y","A","S")
+
+strategy_labels <- c(
+  "Y-strategy",
+  "A-strategy",
+  "S-strategy"
+)
+
+strategy_cols <- c(
+  "Y-strategy"="#4C84C3",
+  "A-strategy"="#E39C24",
+  "S-strategy"="#B07AA1"
+)
+
+
+ko_dat <- ko_raw %>%
+  mutate(
+    YAS_strategy=trimws(as.character(YAS_strategy)),
+    Strategy_EN=trimws(as.character(Strategy_EN)),
+    Functional_category_EN=trimws(
+      as.character(Functional_category_EN)
+    ),
+    across(
+      c(
+        KO_count,
+        Strategy_total_KO,
+        Percentage_within_strategy
+      ),
+      ~as.numeric(as.character(.x))
+    )
+  ) %>%
+  filter(YAS_strategy %in% strategy_levels)
+
+
+phylum_summary <- phylum_summary_raw %>%
+  mutate(
+    YAS_strategy=trimws(as.character(YAS_strategy)),
+    phylum=trimws(as.character(phylum)),
+    across(
+      c(Mean_contribution_pct,SD,n_Plot),
+      ~as.numeric(as.character(.x))
+    )
+  ) %>%
+  filter(YAS_strategy %in% strategy_levels)
+
+
+ai_dat <- ai_raw %>%
+  mutate(
+    Plot=trimws(as.character(Plot)),
+    AI=as.numeric(AI),
+    YAS_strategy=trimws(as.character(YAS_strategy)),
+    phylum=trimws(as.character(phylum)),
+    TPM=as.numeric(TPM),
+    Strategy_total_TPM=as.numeric(Strategy_total_TPM),
+    Relative_contribution_pct=as.numeric(
+      Relative_contribution_pct
+    )
+  ) %>%
+  filter(YAS_strategy %in% strategy_levels)
+
+
+nec_dat <- nec_raw %>%
+  mutate(
+    Plot=trimws(as.character(Plot)),
+    AI=as.numeric(AI),
+    YAS_strategy=trimws(as.character(YAS_strategy)),
+    phylum=trimws(as.character(phylum)),
+    TPM=as.numeric(TPM),
+    Strategy_total_TPM=as.numeric(Strategy_total_TPM),
+    Relative_contribution_pct=as.numeric(
+      Relative_contribution_pct
+    ),
+    FNC=as.numeric(FNC),
+    BNC=as.numeric(BNC),
+    MNC=as.numeric(MNC)
+  ) %>%
+  filter(YAS_strategy %in% strategy_levels)
+
+
+site_dat <- site_raw %>%
+  mutate(
+    Plot=trimws(as.character(Plot)),
+    across(
+      c(AI,FNC,BNC,MNC),
+      ~as.numeric(as.character(.x))
+    )
+  ) %>%
+  dplyr::select(Plot,AI,FNC,BNC,MNC)
+
+
+# 7. 数据完整性核查
+if(nrow(site_dat)!=74 || anyDuplicated(site_dat$Plot)>0){
+  stop("74样点数据表结构异常")
+}
+
+if(n_distinct(ai_dat$Plot)!=74){
+  stop("AI梯度表不是74个样方")
+}
+
+if(n_distinct(nec_dat$Plot)!=73){
+  stop("残体碳表不是73个样方")
+}
+
+if(anyDuplicated(ai_dat[c("Plot","YAS_strategy","phylum")])>0){
+  stop("AI表存在重复记录")
+}
+
+if(anyDuplicated(nec_dat[c("Plot","YAS_strategy","phylum")])>0){
+  stop("残体碳表存在重复记录")
+}
+
+
+ai_meta <- ai_dat %>% distinct(Plot,AI)
+
+if(nrow(ai_meta)!=74 || !setequal(ai_meta$Plot,site_dat$Plot)){
+  stop("AI表与74样点表无法匹配")
+}
+
+
+ai_compare <- inner_join(
+  ai_meta,
+  site_dat %>% dplyr::select(Plot,AI_site=AI),
+  by="Plot"
+)
+
+if(
+  any(!is.finite(ai_compare$AI-ai_compare$AI_site)) ||
+  any(abs(ai_compare$AI-ai_compare$AI_site)>1e-8)
+){
+  stop("AI数值不一致")
+}
+
+
+nec_meta <- nec_dat %>%
+  distinct(Plot,AI,FNC,BNC,MNC)
+
+site_complete <- site_dat %>%
+  filter(
+    is.finite(FNC),
+    is.finite(BNC),
+    is.finite(MNC)
+  ) %>%
+  pull(Plot)
+
+
+if(nrow(nec_meta)!=73 || !setequal(nec_meta$Plot,site_complete)){
+  stop("残体碳有效样方不一致")
+}
+
+
+nec_compare <- left_join(
+  nec_meta,
+  site_dat,
+  by="Plot",
+  suffix=c("_phylum","_site")
+)
+
+for(v in c("AI","FNC","BNC","MNC")){
+
+  delta <- abs(
+    nec_compare[[paste0(v,"_phylum")]] -
+      nec_compare[[paste0(v,"_site")]]
+  )
+
+  if(any(!is.finite(delta)) || max(delta,na.rm=TRUE)>1e-8){
+    stop(paste0(v,"数据不一致"))
+  }
+}
+
+
+if("QS3" %in% nec_meta$Plot){
+  stop("残体碳分析表仍包含QS3")
+}
+
+
+contribution_check <- ai_dat %>%
+  group_by(Plot,YAS_strategy) %>%
+  summarise(
+    Total=sum(Relative_contribution_pct),
+    .groups="drop"
+  )
+
+if(
+  any(!is.finite(contribution_check$Total)) ||
+  any(abs(contribution_check$Total-100)>1e-6)
+){
+  stop("样方菌门贡献率未合计为100%")
+}
+
+
+summary_check <- phylum_summary %>%
+  group_by(YAS_strategy) %>%
+  summarise(
+    Total=sum(Mean_contribution_pct),
+    .groups="drop"
+  )
+
+if(
+  any(!is.finite(summary_check$Total)) ||
+  any(abs(summary_check$Total-100)>0.1)
+){
+  stop("平均菌门贡献率未合计为100%")
+}
+
+if(any(phylum_summary$n_Plot!=74)){
+  stop("菌门汇总表样方数量异常")
+}
+
+
+ko_check <- ko_dat %>%
+  group_by(YAS_strategy) %>%
+  summarise(
+    KO_sum=sum(KO_count),
+    Total_number=n_distinct(Strategy_total_KO),
+    Strategy_total_KO=first(Strategy_total_KO),
+    Percentage_sum=sum(Percentage_within_strategy),
+    .groups="drop"
+  )
+
+if(nrow(ko_check)!=3 || any(ko_check$Total_number!=1)){
+  stop("KO策略总数异常")
+}
+
+if(any(ko_check$KO_sum!=ko_check$Strategy_total_KO)){
+  stop("KO数量与策略总数不一致")
+}
+
+if(any(abs(ko_check$Percentage_sum-100)>0.05)){
+  stop("KO功能百分比异常")
+}
+
+
+cat("\n========== DATA QC ==========\n")
+cat("KO汇总：",nrow(ko_dat),"行\n")
+cat("菌门汇总：",nrow(phylum_summary),"行\n")
+cat("AI梯度：",n_distinct(ai_dat$Plot),"个Plot\n")
+cat("残体碳分析：",n_distinct(nec_dat$Plot),"个Plot\n")
+cat("数据交叉核验通过\n")
+
+
+# 8. 菌门名称处理
+phylum_label <- function(x){
+
+  x <- sub("^p_","",as.character(x))
+  x <- gsub("_"," ",x)
+
+  stringr::str_squish(x)
+}
+
+
+# 9. 统一字体与绘图主题
+base_font_size <- 10
+title_font_size <- 11
+axis_title_size <- 10
+axis_text_size <- 9
+legend_font_size <- 8
+
+
+theme_nature <- theme_classic(
+  base_size=base_font_size,
+  base_family=FONT
+)+
+  theme(
+    text=element_text(
+      family=FONT,
+      color="black",
+      face="plain"
+    ),
+
+    axis.text=element_text(
+      family=FONT,
+      size=axis_text_size,
+      color="black"
+    ),
+
+    axis.title=element_text(
+      family=FONT,
+      size=axis_title_size,
+      color="black"
+    ),
+
+    axis.title.x=element_text(
+      margin=margin(t=4)
+    ),
+
+    axis.title.y=element_text(
+      margin=margin(r=4)
+    ),
+
+    # 取消所有子图标题
+    plot.title=element_blank(),
+
+    strip.background=element_blank(),
+
+    strip.text=element_text(
+      family=FONT,
+      size=9,
+      color="black",
+      face="plain"
+    ),
+
+    legend.title=element_text(
+      family=FONT,
+      size=legend_font_size,
+      color="black",
+      face="plain"
+    ),
+
+    legend.text=element_text(
+      family=FONT,
+      size=legend_font_size,
+      color="black"
+    ),
+
+    axis.line=element_line(
+      color="black",
+      linewidth=0.45
+    ),
+
+    axis.ticks=element_line(
+      color="black",
+      linewidth=0.4
+    ),
+
+    axis.ticks.length=grid::unit(1.1,"mm"),
+
+    plot.margin=margin(5,5,5,5),
+
+    panel.background=element_rect(
+      fill="white",
+      color=NA
+    ),
+
+    plot.background=element_rect(
+      fill="white",
+      color=NA
+    )
+  )
+
+
+# ============================================================
+# PANEL a | KO number
+# ============================================================
+
+dat_a <- ko_dat %>%
+  distinct(
+    YAS_strategy,
+    Strategy_EN,
+    Strategy_total_KO
+  ) %>%
+  mutate(
+    YAS_strategy=factor(
+      YAS_strategy,
+      levels=strategy_levels
+    ),
+    Strategy_EN=factor(
+      Strategy_EN,
+      levels=strategy_labels
+    )
+  ) %>%
+  arrange(YAS_strategy)
+
+
+if(nrow(dat_a)!=3){
+  stop("图a没有形成完整的Y/A/S三个策略")
+}
+
+
+p_a <- ggplot(
+  dat_a,
+  aes(
+    x=YAS_strategy,
+    y=Strategy_total_KO,
+    fill=Strategy_EN
+  )
+)+
+  geom_col(
+    width=0.62,
+    color="black",
+    linewidth=0.25
+  )+
+  geom_text(
+    aes(label=Strategy_total_KO),
+    vjust=-0.35,
+    size=3.2,
+    family=FONT
+  )+
+  scale_fill_manual(
+    values=strategy_cols,
+    guide="none"
+  )+
+  scale_x_discrete(
+    labels=c(Y="Y",A="A",S="S")
+  )+
+  scale_y_continuous(
+    limits=c(
+      0,
+      max(dat_a$Strategy_total_KO)*1.22
+    ),
+    breaks=scales::pretty_breaks(n=4),
+    expand=expansion(mult=c(0,0.02))
+  )+
+  labs(
+    title="KO number",
+    x="Strategy",
+    y="Number of KOs"
+  )+
+  theme_nature+
+  theme(
+    axis.text.x=element_text(size=9),
+    axis.text.y=element_text(size=9),
+    axis.title=element_text(size=10),
+    plot.margin=margin(5,5,5,5)
+  )
+
+
+# ============================================================
+# PANEL b | Functional composition
+# ============================================================
+
+short_labels <- c(
+
+  "Amino acid biosynthesis and metabolism"=
+    "Amino acid biosynthesis/metabolism",
+
+  "Central carbon metabolism"=
+    "Central carbon metabolism",
+
+  "Cofactor and vitamin biosynthesis"=
+    "Cofactor and vitamin biosynthesis",
+
+  "Nucleotide biosynthesis and precursor supply"=
+    "Nucleotide synthesis/precursor supply",
+
+  "Protein synthesis"=
+    "Protein synthesis",
+
+  "Other nitrogen metabolism and specific compound biosynthesis/degradation"=
+    "Other N metabolism/compound turnover",
+
+  "DNA replication and cell proliferation"=
+    "DNA replication/cell proliferation",
+
+  "Fatty acid and membrane lipid biosynthesis"=
+    "Fatty acid/lipid biosynthesis",
+
+  "Carbohydrate storage biosynthesis"=
+    "Carbohydrate storage biosynthesis",
+
+  "Substrate and nutrient transport/uptake"=
+    "Substrate/nutrient transport and uptake",
+
+  "Other resource acquisition-related functions"=
+    "Other resource acquisition",
+
+  "Other organic substrate hydrolysis and transformation"=
+    "Other organic substrate hydrolysis/conversion",
+
+  "Aromatic and other complex organic substrate degradation"=
+    "Aromatic/complex substrate degradation",
+
+  "Nutrient acquisition and transport"=
+    "Nutrient acquisition and transport",
+
+  "Organic acid transformation and utilization"=
+    "Organic acid conversion/use",
+
+  "Nitrogen-containing organic substrate and peptide degradation"=
+    "N-containing substrate/peptide degradation",
+
+  "Ion, pH and osmotic homeostasis"=
+    "Ion, pH and osmotic homeostasis",
+
+  "Other stress-tolerance-related functions"=
+    "Other stress tolerance",
+
+  "Cell envelope, cell wall and membrane maintenance"=
+    "Cell envelope/wall/membrane maintenance",
+
+  "DNA damage repair and genome stability"=
+    "DNA repair/genome stability",
+
+  "Redox defense and chemical stress response"=
+    "Redox defense/chemical stress response",
+
+  "Growth inhibition and toxic compound tolerance"=
+    "Growth inhibition/toxin tolerance",
+
+  "Protein homeostasis and quality control"=
+    "Protein homeostasis/quality control",
+
+  "Metal cofactor assembly and cellular homeostasis"=
+    "Metal cofactor assembly/homeostasis"
+)
+
+
+unmatched_labels <- setdiff(
+  unique(ko_dat$Functional_category_EN),
+  names(short_labels)
+)
+
+if(length(unmatched_labels)>0){
+  stop(
+    paste(
+      "存在未匹配的功能分类：",
+      paste(unmatched_labels,collapse="; ")
+    )
+  )
+}
+
+
+dat_b <- ko_dat %>%
+  mutate(
+    Strategy_EN=factor(
+      Strategy_EN,
+      levels=strategy_labels
+    ),
+
+    Functional_category_plot=
+      unname(short_labels[Functional_category_EN]),
+
+    Category_order=tidytext::reorder_within(
+      Functional_category_plot,
+      Percentage_within_strategy,
+      Strategy_EN
+    ),
+
+    Label=paste0(
+      KO_count,
+      " (",
+      sprintf("%.1f",Percentage_within_strategy),
+      "%)"
+    )
+  )
+
+
+p_b <- ggplot(
+  dat_b,
+  aes(
+    x=Percentage_within_strategy,
+    y=Category_order,
+    fill=Strategy_EN
+  )
+)+
+  geom_col(
+    width=0.62,
+    color="white",
+    linewidth=0.25
+  )+
+  geom_text(
+    aes(label=Label),
+    hjust=-0.08,
+    size=2.81,
+    family=FONT,
+    color="black"
+  )+
+  facet_grid(
+    rows=vars(Strategy_EN),
+    scales="free_y",
+    space="free_y"
+  )+
+  tidytext::scale_y_reordered(
+    expand=expansion(add=0.65)
+  )+
+  scale_fill_manual(
+    values=strategy_cols,
+    guide="none"
+  )+
+  scale_x_continuous(
+    breaks=seq(0,40,10),
+    labels=function(x) paste0(x,"%"),
+    expand=c(0,0)
+  )+
+  coord_cartesian(
+    xlim=c(
+      0,
+      max(48,max(dat_b$Percentage_within_strategy)+10)
+    ),
+    clip="off"
+  )+
+  labs(
+    title="Functional composition",
+    x="KO proportion within strategy (%)",
+    y=NULL
+  )+
+  theme_nature+
+  theme(
+    axis.text.y=element_text(
+      size=8,
+      hjust=1,
+      lineheight=1,
+      margin=margin(r=3)
+    ),
+
+    axis.text.x=element_text(size=9),
+
+    axis.title.x=element_text(
+      size=10,
+      margin=margin(t=5)
+    ),
+
+    axis.ticks.y=element_blank(),
+
+    strip.text.y=element_blank(),
+
+    strip.background=element_blank(),
+
+    panel.spacing.y=grid::unit(3,"mm"),
+
+    plot.margin=margin(5,15,5,3)
+  )
+
+
+# ============================================================
+# PANEL c | Phylum contribution
+# ============================================================
+
+top10_phyla <- phylum_summary %>%
+  filter(phylum!="Unclassified") %>%
+  group_by(phylum) %>%
+  summarise(
+    Overall_mean=mean(
+      Mean_contribution_pct,
+      na.rm=TRUE
+    ),
+    .groups="drop"
+  ) %>%
+  arrange(desc(Overall_mean)) %>%
+  slice_head(n=10) %>%
+  pull(phylum)
+
+
+plot_c_dat <- phylum_summary %>%
+  mutate(
+    YAS_strategy=factor(
+      YAS_strategy,
+      levels=strategy_levels
+    ),
+
+    Phylum_group=case_when(
+      phylum=="Unclassified" ~ "Unclassified",
+      phylum %in% top10_phyla ~ phylum,
+      TRUE ~ "Other"
+    )
+  ) %>%
+  group_by(YAS_strategy,Phylum_group) %>%
+  summarise(
+    Contribution=sum(Mean_contribution_pct),
+    .groups="drop"
+  )
+
+
+phylum_order_c <- plot_c_dat %>%
+  group_by(Phylum_group) %>%
+  summarise(
+    Mean_value=mean(Contribution),
+    .groups="drop"
+  ) %>%
+  arrange(Mean_value) %>%
+  pull(Phylum_group)
+
+
+plot_c_dat$Phylum_group <- factor(
+  plot_c_dat$Phylum_group,
+  levels=phylum_order_c
+)
+
+
+main_phyla_c <- setdiff(
+  phylum_order_c,
+  c("Other","Unclassified")
+)
+
+paired_cols <- RColorBrewer::brewer.pal(12,"Paired")
+
+phylum_cols <- c(
+  setNames(
+    paired_cols[seq_along(main_phyla_c)],
+    main_phyla_c
+  ),
+  "Other"="#B8B8B8",
+  "Unclassified"="#E4E4E4"
+)
+
+
+p_c <- ggplot(
+  plot_c_dat,
+  aes(
+    x=YAS_strategy,
+    y=Contribution,
+    fill=Phylum_group
+  )
+)+
+  geom_col(
+    width=0.66,
+    color="white",
+    linewidth=0.18
+  )+
+  scale_fill_manual(
+    values=phylum_cols,
+    breaks=rev(phylum_order_c),
+    labels=function(x){
+      stringr::str_wrap(phylum_label(x),width=17)
+    },
+    name="Phylum",
+    drop=FALSE
+  )+
+  scale_x_discrete(
+    labels=c(Y="Y",A="A",S="S"),
+    expand=expansion(add=0.35)
+  )+
+  scale_y_continuous(
+    breaks=seq(0,100,20),
+    labels=function(x) paste0(x,"%"),
+    expand=c(0,0)
+  )+
+  coord_cartesian(
+    ylim=c(0,100)
+  )+
+  guides(
+    fill=guide_legend(
+      ncol=2,
+      byrow=TRUE,
+      title.position="top",
+      keyheight=grid::unit(2.7,"mm"),
+      keywidth=grid::unit(2.7,"mm")
+    )
+  )+
+  labs(
+    title="Phylum contribution",
+    x="Strategy",
+    y="Relative contribution (%)"
+  )+
+  theme_nature+
+  theme(
+    axis.text.x=element_text(size=9),
+    axis.text.y=element_text(size=9),
+    axis.title=element_text(size=10),
+
+    legend.position="bottom",
+    legend.justification="left",
+
+    legend.title=element_text(
+      size=9,
+      margin=margin(b=3)
+    ),
+
+    legend.text=element_text(
+      size=8,
+      lineheight=1,
+      margin=margin(l=1)
+    ),
+
+    legend.spacing.x=grid::unit(3,"mm"),
+    legend.spacing.y=grid::unit(0.8,"mm"),
+    legend.key.spacing.x=grid::unit(3,"mm"),
+    legend.key.spacing.y=grid::unit(0.7,"mm"),
+
+    legend.margin=margin(2,0,0,0),
+    legend.box.margin=margin(0,0,0,0),
+    legend.box.spacing=grid::unit(2,"mm"),
+
+    plot.margin=margin(5,4,5,3)
+  )
+
+
+# ============================================================
+# 10. 六个主要菌门
+# ============================================================
+
+top6_dynamic <- ai_dat %>%
+  filter(
+    !phylum %in% c("Unclassified","Other")
+  ) %>%
+  group_by(phylum) %>%
+  summarise(
+    Mean_contribution=mean(
+      Relative_contribution_pct,
+      na.rm=TRUE
+    ),
+    .groups="drop"
+  ) %>%
+  arrange(desc(Mean_contribution)) %>%
+  slice_head(n=6) %>%
+  pull(phylum)
+
+
+target_phyla <- c(
+  "p_Actinobacteria",
+  "p_Proteobacteria",
+  "p_Unclassified_d_Bacteria",
+  "p_Acidobacteria",
+  "p_Chloroflexi",
+  "p_Candidatus Rokubacteria"
+)
+
+
+if(!setequal(top6_dynamic,target_phyla)){
+  stop("六个主要菌门与原图指定菌门不一致")
+}
+
+
+top_phyla <- target_phyla
+
+cat("\n========== 六个主要菌门 ==========\n")
+print(phylum_label(top_phyla))
+
+
+# ============================================================
+# 11. 统一Spearman相关分析函数
+# ============================================================
+
+spearman_test <- function(x,y){
+
+  valid <- is.finite(x)&is.finite(y)
+
+  x <- x[valid]
+  y <- y[valid]
+
+  n <- length(x)
+
+  if(
+    n<3 ||
+    length(unique(x))<2 ||
+    length(unique(y))<2
+  ){
+    return(
+      data.frame(
+        rho=NA_real_,
+        P_value=NA_real_,
+        n=n
+      )
+    )
+  }
+
+  test <- suppressWarnings(
+    cor.test(
+      x,
+      y,
+      method="spearman",
+      exact=FALSE
+    )
+  )
+
+  data.frame(
+    rho=as.numeric(test$estimate),
+    P_value=test$p.value,
+    n=n
+  )
+}
+
+
+add_significance <- function(dat){
+
+  dat %>%
+    ungroup() %>%
+    mutate(
+      P_BH=p.adjust(
+        P_value,
+        method="BH"
+      ),
+
+      Significance=case_when(
+        !is.na(P_BH)&P_BH<0.001 ~ "***",
+        !is.na(P_BH)&P_BH<0.01 ~ "**",
+        !is.na(P_BH)&P_BH<0.05 ~ "*",
+        TRUE ~ ""
+      ),
+
+      Cell_label=ifelse(
+        is.na(rho),
+        "",
+        paste0(
+          sprintf("%.2f",rho),
+          Significance
+        )
+      )
+    )
+}
+
+
+# ============================================================
+# 12. d、e统一热图主题
+# ============================================================
+
+heatmap_theme <- theme_nature+
+  theme(
+
+    axis.line=element_blank(),
+
+    axis.ticks=element_blank(),
+
+    axis.text.x=element_text(
+      family=FONT,
+      size=9,
+      color="black",
+      face="plain",
+      margin=margin(t=3)
+    ),
+
+    axis.text.y=element_text(
+      family=FONT,
+      size=8,
+      color="black",
+      face="plain",
+      lineheight=0.95,
+      margin=margin(r=3)
+    ),
+
+    # d、e策略标题统一8 pt
+    strip.text.x=element_text(
+      family=FONT,
+      size=8,
+      face="plain",
+      color="black",
+      margin=margin(t=2,b=4)
+    ),
+
+    strip.background=element_blank(),
+
+    panel.spacing.x=grid::unit(0.8,"mm"),
+
+    legend.position="bottom",
+
+    legend.title=element_text(
+      size=8,
+      face="plain"
+    ),
+
+    legend.text=element_text(
+      size=8,
+      face="plain"
+    ),
+
+    legend.margin=margin(1,0,0,0),
+
+    legend.box.spacing=grid::unit(2,"mm"),
+
+    plot.margin=margin(5,3,5,3)
+  )
+
+
+heatmap_scale <- function(){
+
+  scale_fill_gradient2(
+    low="#3F80B5",
+    mid="#F5F3EE",
+    high="#E99A4A",
+    midpoint=0,
+    limits=c(-1,1),
+    breaks=c(-1,-0.5,0,0.5,1),
+    oob=scales::squish,
+    name="Spearman's rho"
+  )
+}
+
+
+heatmap_guide <- function(bar_width){
+
+  guides(
+    fill=guide_colorbar(
+      title.position="top",
+      title.hjust=0.5,
+      barwidth=grid::unit(bar_width,"mm"),
+      barheight=grid::unit(3,"mm"),
+      direction="horizontal"
+    )
+  )
+}
+
+
+# ============================================================
+# PANEL d | AI–phylum Spearman correlation
+# 8 pt strategy labels
+# ============================================================
+
+plot_d_dat <- ai_dat %>%
+  filter(phylum %in% top_phyla) %>%
+  mutate(
+    YAS_strategy=factor(
+      YAS_strategy,
+      levels=strategy_levels
+    )
+  )
+
+
+sample_check_d <- plot_d_dat %>%
+  group_by(phylum,YAS_strategy) %>%
+  summarise(
+    n_Plot=n_distinct(Plot),
+    .groups="drop"
+  )
+
+
+if(
+  nrow(sample_check_d)!=18 ||
+  any(sample_check_d$n_Plot!=74)
+){
+  stop("图d样方结构异常")
+}
+
+
+cor_d <- plot_d_dat %>%
+  group_by(phylum,YAS_strategy) %>%
+  group_modify(
+    ~spearman_test(
+      .x$AI,
+      .x$Relative_contribution_pct
+    )
+  ) %>%
+  ungroup() %>%
+  add_significance() %>%
+  mutate(
+
+    Phylum_label=factor(
+      phylum_label(phylum),
+      levels=rev(phylum_label(top_phyla))
+    ),
+
+    Strategy_label=factor(
+      YAS_strategy,
+      levels=strategy_levels,
+      labels=strategy_labels
+    ),
+
+    Dummy_x=factor(
+      "AI",
+      levels="AI"
+    )
+  )
+
+
+p_d <- ggplot(
+  cor_d,
+  aes(
+    x=Dummy_x,
+    y=Phylum_label,
+    fill=rho
+  )
+)+
+  geom_tile(
+    color="white",
+    linewidth=0.55,
+    width=0.96,
+    height=0.94
+  )+
+  geom_text(
+    aes(label=Cell_label),
+    family=FONT,
+    size=2.81,
+    color="black"
+  )+
+  facet_grid(.~Strategy_label)+
+  heatmap_scale()+
+  scale_x_discrete(
+    expand=c(0,0),
+    labels=c(AI="FNC")
+  )+
+  scale_y_discrete(
+    expand=c(0,0),
+    labels=function(x){
+      stringr::str_wrap(x,width=17)
+    }
+  )+
+  heatmap_guide(27)+
+  labs(
+    title="AI–phylum association",
+    x=NULL,
+    y=NULL
+  )+
+  heatmap_theme+
+  theme(
+
+    axis.text.x=element_text(
+      family=FONT,
+      size=9,
+      color="transparent",
+      margin=margin(t=3)
+    ),
+
+    strip.text.x=element_text(
+      family=FONT,
+      size=8,
+      face="plain",
+      color="black",
+      hjust=0.5,
+      margin=margin(t=2,b=4)
+    )
+  )
+
+
+# ============================================================
+# PANEL e | Phylum–necromass Spearman correlation
+# 73 Plot | 普通Spearman，不控制AI
+# 8 pt strategy labels
+# ============================================================
+
+plot_e_dat <- nec_dat %>%
+  filter(phylum %in% top_phyla) %>%
+  mutate(
+    Phylum_label=factor(
+      phylum_label(phylum),
+      levels=rev(phylum_label(top_phyla))
+    ),
+
+    YAS_strategy=factor(
+      YAS_strategy,
+      levels=strategy_levels
+    )
+  )
+
+
+sample_check_e <- plot_e_dat %>%
+  group_by(phylum,YAS_strategy) %>%
+  summarise(
+    n_Plot=n_distinct(Plot),
+    .groups="drop"
+  )
+
+
+if(
+  nrow(sample_check_e)!=18 ||
+  any(sample_check_e$n_Plot!=73)
+){
+  stop("图e样方结构异常")
+}
+
+
+long_e <- plot_e_dat %>%
+  dplyr::select(
+    Plot,
+    YAS_strategy,
+    Phylum_label,
+    Relative_contribution_pct,
+    FNC,
+    BNC,
+    MNC
+  ) %>%
+  pivot_longer(
+    cols=c(FNC,BNC,MNC),
+    names_to="Necromass_type",
+    values_to="Necromass"
+  ) %>%
+  mutate(
+    Necromass_type=factor(
+      Necromass_type,
+      levels=c("FNC","BNC","MNC")
+    )
+  )
+
+
+cor_e <- long_e %>%
+  group_by(
+    YAS_strategy,
+    Phylum_label,
+    Necromass_type
+  ) %>%
+  group_modify(
+    ~spearman_test(
+      .x$Relative_contribution_pct,
+      .x$Necromass
+    )
+  ) %>%
+  ungroup() %>%
+  add_significance() %>%
+  mutate(
+    Strategy_label=factor(
+      YAS_strategy,
+      levels=strategy_levels,
+      labels=strategy_labels
+    )
+  )
+
+
+if(nrow(cor_e)!=54){
+  stop("图e相关分析结果不是54组")
+}
+
+
+p_e <- ggplot(
+  cor_e,
+  aes(
+    x=Necromass_type,
+    y=Phylum_label,
+    fill=rho
+  )
+)+
+  geom_tile(
+    color="white",
+    linewidth=0.55,
+    width=0.96,
+    height=0.94
+  )+
+  geom_text(
+    aes(label=Cell_label),
+    family=FONT,
+    size=2.64,
+    color="black"
+  )+
+  facet_grid(.~Strategy_label)+
+  heatmap_scale()+
+  scale_x_discrete(
+    expand=c(0,0)
+  )+
+  scale_y_discrete(
+    expand=c(0,0),
+    labels=function(x){
+      stringr::str_wrap(x,width=17)
+    }
+  )+
+  heatmap_guide(38)+
+  labs(
+    title="Phylum–necromass association",
+    x=NULL,
+    y=NULL
+  )+
+  heatmap_theme
+
+
+# ============================================================
+# 13. 五面板独立拼图
+# 保持原有比例和布局
+# ============================================================
+
+top_left <- cowplot::plot_grid(
+  p_a,
+  p_c,
+  ncol=1,
+  nrow=2,
+  align="v",
+  axis="lr",
+  rel_heights=c(0.34,0.66),
+  labels=NULL
+)
+
+
+top_row <- cowplot::plot_grid(
+  top_left,
+  p_b,
+  ncol=2,
+  nrow=1,
+  align="none",
+  rel_widths=c(0.35,0.65),
+  labels=NULL
+)
+
+
+bottom_row <- cowplot::plot_grid(
+  p_d,
+  p_e,
+  ncol=2,
+  nrow=1,
+  align="h",
+  axis="tb",
+  rel_widths=c(0.33,0.67),
+  labels=NULL
+)
+
+
+final_plot <- cowplot::plot_grid(
+  top_row,
+  bottom_row,
+  ncol=1,
+  nrow=2,
+  align="none",
+  rel_heights=c(0.60,0.40),
+  labels=NULL
+)
+
+
+final_plot <- final_plot+
+  theme(
+    plot.background=element_rect(
+      fill="white",
+      color=NA
+    ),
+    plot.margin=margin(0,0,0,0)
+  )
+
+
+# ============================================================
+# 14. 保存600 dpi TIFF
+# ============================================================
+
+showtext::showtext_opts(dpi=600)
+
+ggsave(
+  filename=output_file,
+  plot=final_plot,
+  width=183,
+  height=255,
+  units="mm",
+  dpi=600,
+  device="tiff",
+  compression="lzw",
+  bg="white",
+  limitsize=FALSE
+)
+
+
+if(!file.exists(output_file)){
+  stop("TIFF图片保存失败")
+}
+
+
+showtext::showtext_opts(dpi=96)
+
+print(final_plot)
+
+
+# ============================================================
+# 15. 输出统计结果
+# ============================================================
+
+cat("\n========== FINAL FIGURE ==========\n")
+
+cat("Panel: KO number\n")
+cat("Panel: Functional composition\n")
+cat("Panel: Phylum contribution\n")
+cat("Panel: AI–phylum Spearman correlation\n")
+cat("Panel: Phylum–necromass Spearman correlation\n")
+
+cat("Panel e: 54 tests, BH correction, no AI control\n")
+
+cat("\nPanel d correlation results:\n")
+
+print(
+  cor_d %>%
+    dplyr::select(
+      phylum,
+      YAS_strategy,
+      rho,
+      P_value,
+      P_BH,
+      n
+    ),
+  n=18
+)
+
+
+cat("\nPanel e correlation results:\n")
+
+print(
+  cor_e %>%
+    dplyr::select(
+      Phylum_label,
+      YAS_strategy,
+      Necromass_type,
+      rho,
+      P_value,
+      P_BH,
+      n
+    ),
+  n=54
+)
+
+
+cat("\n字体：Times New Roman\n")
+cat("所有面板字母标签：已取消\n")
+cat("所有子图标题：已取消\n")
+cat("b图：功能名称右对齐，右侧边距15\n")
+cat("d图：策略标题8 pt，不加粗\n")
+cat("e图：策略标题8 pt，不加粗\n")
+cat("热图数字大小：保持原样\n")
+cat("画布：183 × 255 mm\n")
+cat("分辨率：600 dpi\n")
+cat("输出文件：",output_file,"\n")
+
+cat("=================================\n")
+
+shell.exec(output_dir)

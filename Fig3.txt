@@ -1,0 +1,365 @@
+raw_data <- read.delim("clipboard", header=TRUE, sep="\t",
+                      check.names=FALSE, stringsAsFactors=FALSE)
+dim(raw_data)
+names(raw_data)
+
+# Figure 2 | Plant biomass, PDC and microbial necromass carbon
+# 1. 加载R包
+options(stringsAsFactors=FALSE)
+pkgs <- c("ggplot2","cowplot","ragg","systemfonts","scales")
+miss <- pkgs[!vapply(pkgs,requireNamespace,logical(1),quietly=TRUE)]
+if(length(miss)>0) install.packages(miss,repos="https://cloud.r-project.org")
+library(ggplot2)
+library(cowplot)
+library(ragg)
+library(systemfonts)
+library(scales)
+
+FONT <- "Times New Roman"
+DPI <- 1200
+W <- 190
+H <- 123.75
+if(!any(tolower(systemfonts::system_fonts()$family)==tolower(FONT))) FONT <- "serif"
+
+# 2. 检查已经读取的数据
+if(!exists("raw_data")) stop("请先读取剪切板数据，生成raw_data。")
+if(!is.data.frame(raw_data)) stop("raw_data不是有效的数据框。")
+cat("原始数据维度：",nrow(raw_data),"行 ×",ncol(raw_data),"列\n")
+required <- c("Plot","Longitude","Latitude","AI","AGB","BGB",
+              "PDC_22.5%","MNC","FNC","BNC")
+missing_cols <- setdiff(required,names(raw_data))
+if(length(missing_cols)>0) stop("缺少变量：",paste(missing_cols,collapse=", "))
+cat("数据读取检查通过。\n")
+
+# 3. 提取分析变量
+num <- function(x) suppressWarnings(as.numeric(trimws(as.character(x))))
+dat <- data.frame(
+  Plot=trimws(as.character(raw_data[["Plot"]])),
+  lon=num(raw_data[["Longitude"]]),
+  lat=num(raw_data[["Latitude"]]),
+  AI=num(raw_data[["AI"]]),
+  AGB=num(raw_data[["AGB"]]),
+  BGB=num(raw_data[["BGB"]]),
+  PDC=num(raw_data[["PDC_22.5%"]]),
+  MNC=num(raw_data[["MNC"]]),
+  FNC=num(raw_data[["FNC"]]),
+  BNC=num(raw_data[["BNC"]])
+)
+dat <- dat[!is.na(dat$Plot)&nzchar(dat$Plot),]
+stopifnot(nrow(dat)>0)
+
+# 4. 按Plot取均值
+mean_na <- function(x){
+  if(all(is.na(x))) return(NA_real_)
+  mean(x,na.rm=TRUE)
+}
+numvars <- c("lon","lat","AI","AGB","BGB","PDC","MNC","FNC","BNC")
+d <- aggregate(dat[,numvars,drop=FALSE],
+               by=list(Plot=dat$Plot),FUN=mean_na)
+d$N_observations <- as.integer(table(dat$Plot)[d$Plot])
+d$TGB <- d$AGB+d$BGB
+d_original <- d
+cat("Plot汇总后样本数量：",nrow(d),"\n")
+
+# 5. 残体碳单位转换
+d[c("MNC","FNC","BNC")] <- lapply(
+  d[c("MNC","FNC","BNC")],function(x) x/1000
+)
+
+# 6. 完整样本筛选
+vars <- c("AI","AGB","BGB","TGB","PDC","MNC","FNC","BNC","lon","lat")
+positive <- c("AGB","BGB","TGB","PDC","MNC","FNC","BNC")
+d$complete <- apply(d[vars],1,function(x) all(is.finite(x))) &
+              apply(d[positive],1,function(x) all(is.finite(x)&x>0))
+base <- d[d$complete,,drop=FALSE]
+cat("完整分析样本数量：",nrow(base),"\n")
+cat("排除样本数量：",sum(!d$complete),"\n")
+if(nrow(base)<20) stop("完整样本数量不足20。")
+
+# 7. 设置桌面输出路径
+desktop_candidates <- unique(c(
+  tryCatch(utils::readRegistry(
+    "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders",
+    hive="HCU")[["Desktop"]],error=function(e) NULL),
+  file.path(Sys.getenv("USERPROFILE"),"Desktop"),
+  file.path(Sys.getenv("USERPROFILE"),"桌面"),
+  file.path(Sys.getenv("OneDrive"),"Desktop"),
+  file.path(Sys.getenv("OneDrive"),"桌面")
+))
+desktop_candidates <- desktop_candidates[
+  !is.na(desktop_candidates)&nzchar(desktop_candidates)&dir.exists(desktop_candidates)]
+if(length(desktop_candidates)==0) stop("无法识别桌面路径。")
+DESKTOP <- normalizePath(desktop_candidates[1],winslash="/")
+OUT <- DESKTOP
+cat("输出位置：",OUT,"\n")
+
+# 8. 极端值识别，仅用于敏感性分析
+flag <- function(x){
+  q <- quantile(log10(x),c(.25,.75))
+  z <- log10(x)
+  z<q[1]-3*diff(q)|z>q[2]+3*diff(q)
+}
+base$extreme_biomass <- Reduce(`|`,lapply(base[c("AGB","BGB","TGB")],flag))
+d$extreme_biomass <- base$extreme_biomass[match(d$Plot,base$Plot)]
+cat("极端生物量样本数量：",sum(base$extreme_biomass),"\n")
+cat("极端样本编号：",paste(base$Plot[base$extreme_biomass],collapse=", "),"\n")
+
+# 9. 数据转换与标准化
+zfun <- function(x){
+  sx <- sd(x)
+  if(!is.finite(sx)||sx==0) stop("变量方差为零或存在无效值。")
+  as.numeric(scale(x))
+}
+prep <- function(dat,log=TRUE){
+  out <- dat[,vars,drop=FALSE]
+  if(log) out[positive] <- lapply(out[positive],log10)
+  as.data.frame(lapply(out,zfun))
+}
+
+# 10. 原始模型设置
+bio <- c("AGB","BGB","TGB")
+nec <- c("MNC","FNC","BNC")
+specs <- rbind(
+  data.frame(panel="a",response=bio,predictor="AI",controls="lon+lat"),
+  data.frame(panel="b",response="PDC",predictor=bio,controls="AI+lon+lat"),
+  transform(expand.grid(response=nec,predictor=bio,stringsAsFactors=FALSE),
+            panel="c",controls="AI+lon+lat")[,c("panel","response","predictor","controls")],
+  data.frame(panel=c("d","e","f"),response=nec,predictor="PDC",controls="AI+lon+lat")
+)
+
+# 11. 回归分析函数
+fit <- function(dat,response,predictor,controls=""){
+  rhs <- paste(c(predictor,if(nzchar(controls)) controls),collapse="+")
+  mod <- lm(as.formula(paste(response,"~",rhs)),data=dat)
+  cf <- coef(summary(mod))
+  if(!predictor%in%rownames(cf)||anyNA(coef(mod))){
+    stop("模型存在秩亏：",response," ~ ",rhs)
+  }
+  ci <- confint(mod,parm=predictor,level=.95)
+  r <- cf[predictor,]
+  tval <- unname(r[3])
+  df <- df.residual(mod)
+  list(model=mod,beta=unname(r[1]),lo=unname(ci[1]),hi=unname(ci[2]),
+       p=unname(r[4]),partial_R2=tval^2/(tval^2+df),
+       R2=summary(mod)$r.squared,n=nobs(mod))
+}
+
+# 12. 收集模型结果与BH校正
+collect <- function(dat,scenario,log=TRUE,raw=FALSE){
+  zz <- prep(dat,log=log)
+  tab <- do.call(rbind,lapply(seq_len(nrow(specs)),function(i){
+    s <- specs[i,]
+    ctr <- if(raw) "" else s$controls
+    f <- fit(zz,s$response,s$predictor,ctr)
+    cbind(s[,c("panel","response","predictor")],
+          controls=ctr,scenario=scenario,
+          transform=if(log) "log10" else "raw",
+          as.data.frame(f[setdiff(names(f),"model")]))
+  }))
+  fam <- ifelse(tab$panel%in%c("d","e","f"),"PDC_necromass",tab$panel)
+  tab$q <- ave(tab$p,fam,FUN=function(x) p.adjust(x,"BH"))
+  tab
+}
+
+# 13. 主分析及敏感性分析
+main <- collect(base,"primary_all_sites",log=TRUE,raw=FALSE)
+rawassoc <- collect(base,"unadjusted_log10",log=TRUE,raw=TRUE)
+rawscale <- collect(base,"unadjusted_original_scale",log=FALSE,raw=TRUE)
+adjusted_raw <- collect(base,"adjusted_original_scale",log=FALSE,raw=FALSE)
+sensitivity <- if(sum(!base$extreme_biomass)>=20){
+  collect(base[!base$extreme_biomass,,drop=FALSE],
+          "outer_fence_excluded",log=TRUE,raw=FALSE)
+} else NULL
+
+analysis_list <- Filter(Negate(is.null),list(
+  primary_all_sites=main,
+  unadjusted_log10=rawassoc,
+  unadjusted_original_scale=rawscale,
+  adjusted_original_scale=adjusted_raw,
+  outer_fence_excluded=sensitivity
+))
+stats_all <- do.call(rbind,unname(analysis_list))
+cat("各统计方案的回归结果数量：\n")
+print(table(stats_all$scenario))
+
+# 14. PDC与生物量联合模型
+zz <- prep(base,log=TRUE)
+joint <- do.call(rbind,lapply(nec,function(v){
+  do.call(rbind,lapply(bio,function(b){
+    f1 <- fit(zz,v,"PDC",paste("AI+lon+lat",b,sep="+"))
+    f2 <- fit(zz,v,b,"AI+lon+lat+PDC")
+    tab <- do.call(rbind,lapply(list(PDC=f1,biomass=f2),function(f){
+      as.data.frame(f[setdiff(names(f),"model")])
+    }))
+    transform(tab,response=v,biomass_variable=b,predictor=c("PDC",b))
+  }))
+}))
+joint$q <- p.adjust(joint$p,"BH")
+
+# 15. 输出主分析结果至控制台
+cat("\n主分析结果：\n")
+print(main[,c("panel","response","predictor","beta","lo","hi","R2","partial_R2","p","q","n")])
+cat("\nPDC与植物生物量联合模型结果：\n")
+print(joint)
+cat("\n统计分析完成，开始绘图。\n")
+
+# 16. 原始配色
+pal_b <- c(AGB="#3478B9",BGB="#D58B22",TGB="#14917E")
+pal_n <- c(MNC="#3478B9",FNC="#14917E",BNC="#D58B22")
+
+# 17. Nature风格绘图主题
+theme_pub <- theme_classic(base_size=10,base_family=FONT)+
+  theme(
+    axis.title=element_text(size=10,colour="black"),
+    axis.text=element_text(size=9,colour="black"),
+    axis.line=element_line(linewidth=.45,colour="black"),
+    axis.ticks=element_line(linewidth=.4),
+    axis.ticks.length=grid::unit(1.5,"mm"),
+    plot.margin=margin(2,5,6,5),   # 这里增加下边距
+    plot.title=element_blank(),
+    plot.subtitle=element_blank(),
+    legend.position="none",
+    panel.border=element_blank(),
+    plot.background=element_rect(fill="white",colour=NA)
+  )
+
+# 18. 森林图统一坐标范围
+lim <- max(abs(c(main$lo,main$hi)),na.rm=TRUE)
+lim <- ceiling(lim*2)/2
+
+# 19. 绘制上排森林图
+forest <- function(panel){
+  t <- main[main$panel==panel,,drop=FALSE]
+  t$group <- if(panel=="a") t$response else t$predictor
+  if(panel=="c"){
+    t$group <- factor(t$group,levels=bio)
+    t$yy <- factor(t$response,levels=rev(nec))
+  } else {
+    t$yy <- factor(t$group,levels=rev(bio))
+  }
+  t$sig <- ifelse(t$q<.05,"FDR < 0.05","FDR >= 0.05")
+  pos <- if(panel=="c") position_dodge(width=.68) else position_identity()
+  ggplot(t,aes(x=beta,y=yy,colour=group,group=group))+
+    geom_vline(xintercept=0,linetype="dashed",linewidth=.4,colour="grey60")+
+    geom_errorbar(aes(xmin=lo,xmax=hi),orientation="y",
+                  width=.13,position=pos,linewidth=.65)+
+    geom_point(aes(shape=sig),size=2.5,position=pos,stroke=.85)+
+    scale_colour_manual(values=pal_b,breaks=bio)+
+    scale_shape_manual(values=c("FDR < 0.05"=16,"FDR >= 0.05"=1))+
+    scale_x_continuous(limits=c(-lim,lim),
+                       breaks=scales::breaks_pretty(n=4),
+                       expand=expansion(mult=.05))+
+    labs(x="Standardized effect",y=NULL,title=NULL)+
+    theme_pub+
+    theme(axis.line.y=element_blank(),axis.ticks.y=element_blank())
+}
+pa <- forest("a")
+pb <- forest("b")
+pc <- forest("c")
+
+# 20. 绘制共享图例
+legplot <- ggplot(data.frame(group=factor(bio,levels=bio),x=1:3,y=1),
+                  aes(x,y,colour=group))+
+  geom_point(size=2.8)+
+  scale_colour_manual(values=pal_b,name=NULL)+
+  theme_void(base_family=FONT)+
+  theme(legend.position="top",legend.text=element_text(size=10),
+        legend.key.width=grid::unit(5,"mm"))
+leg <- cowplot::get_legend(legplot)
+
+# 21. P值格式
+ptext <- function(x){
+  if(x<.001) "< 0.001" else paste0("= ",formatC(x,digits=3,format="f"))
+}
+
+# 22. 绘制下排偏回归图
+partial_plot <- function(response){
+  x <- residuals(lm(PDC~AI+lon+lat,data=zz))
+  y <- residuals(lm(reformulate(c("AI","lon","lat"),response),data=zz))
+  f <- fit(zz,response,"PDC","AI+lon+lat")
+  xx <- seq(min(x),max(x),length.out=150)
+  pred <- data.frame(
+    x=xx,y=f$beta*xx,
+    lo=pmin(f$lo*xx,f$hi*xx),
+    hi=pmax(f$lo*xx,f$hi*xx)
+  )
+  pts <- data.frame(x=x,y=y,Plot=base$Plot)
+  q <- main$q[main$response==response&main$predictor=="PDC"]
+  ann <- paste0(
+    "beta = ",formatC(f$beta,digits=2,format="f"),
+    "\nPartial R\u00B2 = ",formatC(f$partial_R2,digits=2,format="f"),
+    "\nq ",ptext(q)
+  )
+  col <- unname(pal_n[response])
+  ggplot(pts,aes(x,y))+
+    geom_hline(yintercept=0,colour="grey85",linewidth=.3)+
+    geom_vline(xintercept=0,colour="grey85",linewidth=.3)+
+    geom_ribbon(data=pred,aes(x=x,ymin=lo,ymax=hi),
+                inherit.aes=FALSE,fill=col,alpha=.18)+
+    geom_point(colour=col,alpha=.65,size=1.65)+
+    geom_line(data=pred,aes(x,y),inherit.aes=FALSE,
+              colour=col,linewidth=.8,
+              linetype=if(q<.05) "solid" else "dashed")+
+    annotate("text",x=-Inf,y=Inf,label=ann,hjust=-.08,vjust=1.10,
+             family=FONT,size=2.8,lineheight=1.03)+
+    scale_x_continuous(expand=expansion(mult=.07))+
+    scale_y_continuous(expand=expansion(mult=c(.04,.14)))+
+    labs(x="Adjusted PDC (SD)",y=paste0("Adjusted ",response," (SD)"))+
+    theme_pub
+}
+pd <- partial_plot("MNC")
+pe <- partial_plot("FNC")
+pf <- partial_plot("BNC")
+
+# 23. 六面板布局
+GAP_TOP <- 8.5
+GAP_BOTTOM <- 6
+GAP_Y <- 6
+LEG_H <- 5
+BOTTOM_PAD <- 3   # 整张图最底部额外留白
+
+PANEL_W_TOP <- (W-2*GAP_TOP)/3
+PANEL_W_BOTTOM <- (W-2*GAP_BOTTOM)/3
+ROW_H <- (H-LEG_H-GAP_Y-BOTTOM_PAD)/2
+
+top <- plot_grid(
+  pa,NULL,pb,NULL,pc,
+  nrow=1,
+  rel_widths=c(PANEL_W_TOP,GAP_TOP,
+               PANEL_W_TOP,GAP_TOP,PANEL_W_TOP),
+  align="h",axis="tb"
+)
+
+bot <- plot_grid(
+  pd,NULL,pe,NULL,pf,
+  nrow=1,
+  rel_widths=c(PANEL_W_BOTTOM,GAP_BOTTOM,
+               PANEL_W_BOTTOM,GAP_BOTTOM,PANEL_W_BOTTOM),
+  align="h",axis="tb"
+)
+
+fig <- plot_grid(
+  leg,top,NULL,bot,NULL,
+  ncol=1,
+  rel_heights=c(LEG_H,ROW_H,GAP_Y,ROW_H,BOTTOM_PAD)
+)
+
+# 24. 仅保存一张1200 DPI TIFF图片到桌面
+TIFF_FILE <- file.path(OUT,"Figure2_1200dpi.tiff")
+ggsave(filename=TIFF_FILE,plot=fig,device=ragg::agg_tiff,
+       width=W,height=H,units="mm",dpi=DPI,
+       compression="lzw",bg="white")
+if(!file.exists(TIFF_FILE)) stop("TIFF图片未成功生成。")
+
+# 25. 输出完成信息
+cat("\n========================================\n")
+cat("全部统计分析与绘图完成！\n")
+cat("原始数据行数：",nrow(raw_data),"\n")
+cat("Plot数量：",nrow(d),"\n")
+cat("完整分析样本：",nrow(base),"\n")
+cat("主分析回归结果：",nrow(main),"\n")
+cat("全部敏感性分析及主分析结果：",nrow(stats_all),"\n")
+cat("联合模型系数数量：",nrow(joint),"\n")
+cat("TIFF图片位置：\n",TIFF_FILE,"\n")
+cat("========================================\n")
+print(fig)
